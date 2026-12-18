@@ -54,6 +54,7 @@ const TRUSTED_DOWNLOAD_DOMAINS: &[&str] = &[
     "microsoft.com",
 ];
 
+#[derive(Debug, Clone)]
 pub struct SafeBrowsingFilter {
     blocked_domains: HashSet<String>,
     trusted_download_domains: HashSet<String>,

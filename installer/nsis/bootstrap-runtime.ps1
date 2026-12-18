@@ -76,7 +76,7 @@ Write-Log "Configured Ollama VRAM-sharing environment variables."
 # 4. Install private portable Node.js 24 LTS under %LOCALAPPDATA%\Noda\runtime\node
 $NodeExe = Join-Path $NodeDir "node.exe"
 if (-not (Test-Path $NodeExe)) {
-    $NodeVersion = "v24.16.0"
+    $NodeVersion = "v24.24.0"
     $NodeZipUrl = "https://nodejs.org/dist/$NodeVersion/node-$NodeVersion-win-x64.zip"
     $TempZip = Join-Path $env:TEMP "noda-node-$NodeVersion.zip"
     $TempExtract = Join-Path $env:TEMP "noda-node-extract"

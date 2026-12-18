@@ -10,7 +10,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 
@@ -28,6 +28,9 @@ hex = "0.4"
 zeroize = { version = "1.8", features = ["derive"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 sysinfo = "0.33"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+tokio-tungstenite = "0.26"
+futures-util = "0.3"
 semver = "1.0"
 url = "2.5"
 similar = "2.7"

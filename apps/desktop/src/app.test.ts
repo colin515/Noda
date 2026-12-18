@@ -21,6 +21,7 @@ describe("Noda Desktop Store Core Flows", () => {
         chatId: null,
         currentGoal: "",
         currentStepLabel: "",
+        liveTraces: [],
         activeSlots: 0,
         maxSafeSlots: 3,
         virtualCursorActive: false,

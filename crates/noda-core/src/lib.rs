@@ -1,6 +1,9 @@
+pub mod agent;
 pub mod benchmark;
+pub mod browser;
 pub mod guard;
 pub mod memory;
+pub mod ollama;
 pub mod pipeline;
 pub mod recovery;
 pub mod replay;

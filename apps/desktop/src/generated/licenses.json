@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-12-18T17:40:56.688Z",
+  "generatedAt": "2026-12-18T18:31:38.057Z",
   "policy": "Permissive Only (MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib)",
-  "totalAuditedPackages": 404,
+  "totalAuditedPackages": 469,
   "components": [
     {
       "name": "OpenClaw",
@@ -219,6 +219,11 @@
       "copyright": "@tailwindcss/vite contributors"
     },
     {
+      "name": "@tauri-apps/api@2.13.0 (npm)",
+      "license": "Apache-2.0 OR MIT",
+      "copyright": "@tauri-apps/api contributors"
+    },
+    {
       "name": "@types/babel__core@7.20.5 (npm)",
       "license": "MIT",
       "copyright": "@types/babel__core contributors"
@@ -347,11 +352,6 @@
       "name": "adler2@2.0.1 (cargo)",
       "license": "0BSD OR MIT OR Apache-2.0",
       "copyright": "Jonas Schievink <jonasschievink@gmail.com>, oyvindln <oyvindln@users.noreply.github.com>"
-    },
-    {
-      "name": "ahash@0.8.17 (cargo)",
-      "license": "MIT OR Apache-2.0",
-      "copyright": "Tom Kaitchuck <Tom.Kaitchuck@gmail.com>"
     }
   ]
 }

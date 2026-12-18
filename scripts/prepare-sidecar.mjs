@@ -17,6 +17,7 @@ const ROOT = path.resolve(__dirname, "..");
 
 const compat = JSON.parse(fs.readFileSync(path.join(ROOT, "compat.json"), "utf8"));
 const resRoot = path.join(ROOT, "apps", "desktop", "src-tauri", "resources");
+fs.rmSync(resRoot, { recursive: true, force: true });
 const installerDir = path.join(resRoot, "installer");
 const sidecarDir = path.join(resRoot, "sidecar");
 const pluginDir = path.join(sidecarDir, "plugin");

@@ -11,7 +11,11 @@ import type {
   ScheduledAutomation,
   TraceEntry,
 } from "@noda/shared-types";
-import { nodaBridge } from "../lib/nodaBridge";
+import {
+  nodaBridge,
+  type PullProgressEvent,
+  type RuntimeStatus,
+} from "../lib/nodaBridge";
 
 export type NavSection = "chat" | "dots" | "automations" | "skills" | "connectors" | "settings";
 
@@ -25,6 +29,8 @@ export interface ChatMessage {
   rolledBackIds?: string[];
   guardBlocked?: boolean;
   isDryRun?: boolean;
+  missingModel?: string | null;
+  ollamaOffline?: boolean;
 }
 
 export interface ChatThread {
@@ -49,6 +55,7 @@ export interface ActiveRunState {
   chatId: string | null;
   currentGoal: string;
   currentStepLabel: string;
+  liveTraces: TraceEntry[];
   activeSlots: number;
   maxSafeSlots: number;
   virtualCursorActive: boolean;
@@ -62,6 +69,9 @@ interface NodaStoreState {
   searchQuery: string;
   showOnboarding: boolean;
   benchmark: BenchmarkRecommendation | null;
+  runtimeStatus: RuntimeStatus | null;
+  pullProgress: PullProgressEvent | null;
+  pullError: string | null;
   settings: NodaSettings;
   chats: ChatThread[];
   activeChatId: string;
@@ -91,16 +101,24 @@ interface NodaStoreState {
   setSearchQuery: (q: string) => void;
   completeOnboarding: (selectedModel?: string) => void;
   reopenOnboarding: () => void;
+  refreshRuntimeStatus: () => Promise<void>;
+  startLocalServices: () => Promise<void>;
+  pullModel: (model: string) => Promise<void>;
+  pushLiveTrace: (trace: TraceEntry) => void;
+  setPullProgress: (progress: PullProgressEvent | null) => void;
   runBenchmark: () => Promise<void>;
   updateSettings: (patch: Partial<NodaSettings>) => void;
   setResourceProfile: (profile: ResourceProfile) => void;
   newChat: (dotId?: string) => void;
   selectChat: (chatId: string) => void;
-  submitPrompt: (rawPrompt: string, opts?: { runWhenAfk?: boolean; forceModel?: string; skipPreview?: boolean; dryRun?: boolean }) => Promise<void>;
+  submitPrompt: (
+    rawPrompt: string,
+    opts?: { runWhenAfk?: boolean; forceModel?: string; skipPreview?: boolean; dryRun?: boolean },
+  ) => Promise<void>;
   confirmPendingPlan: () => Promise<void>;
   cancelPendingPlan: () => void;
   resolveSlotBlock: (action: "queue" | "fallback" | "afk" | "dismiss") => Promise<void>;
-  rollbackTraceSnapshot: (chatId: string, messageId: string, traceId: string) => void;
+  rollbackTraceSnapshot: (chatId: string, messageId: string, traceId: string) => Promise<void>;
   createDot: (dot: Omit<DotAgent, "id" | "createdAt">) => void;
   deleteDot: (id: string) => void;
   createSkill: (skill: Omit<CustomSkill, "id" | "createdAt" | "updatedAt">) => void;
@@ -111,7 +129,7 @@ interface NodaStoreState {
   deleteAutomation: (id: string) => void;
   addMemory: (fact: string, tags?: string[]) => void;
   deleteMemory: (id: string) => void;
-  pauseOrResumeActiveRun: () => void;
+  pauseOrResumeActiveRun: () => Promise<void>;
   abortActiveRun: () => Promise<void>;
   sendMiniHudSteering: (text: string) => void;
   requestDemoVaultPrompt: () => void;
@@ -130,6 +148,9 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
   searchQuery: "",
   showOnboarding: false,
   benchmark: null,
+  runtimeStatus: null,
+  pullProgress: null,
+  pullError: null,
   settings: {
     theme: "dark",
     activeModel: "qwen3.5:9b",
@@ -142,8 +163,8 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
     ollamaBaseUrl: "http://127.0.0.1:11434",
     openClawGatewayUrl: "ws://127.0.0.1:18789",
     openClawVersion: "2026.12.15",
-    ollamaVersion: "0.9.4",
-    nodaVersion: "0.1.0",
+    ollamaVersion: "detecting...",
+    nodaVersion: "0.2.0",
     safeModeActive: false,
     telegram: {
       connected: false,
@@ -175,7 +196,6 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
       createdAt: new Date().toISOString(),
     },
   ],
-  // Section 4 requirement: ZERO pre-installed bloat skills!
   skills: [],
   automations: [
     {
@@ -208,6 +228,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
     chatId: null,
     currentGoal: "",
     currentStepLabel: "",
+    liveTraces: [],
     activeSlots: 0,
     maxSafeSlots: 3,
     virtualCursorActive: false,
@@ -216,7 +237,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
   },
   updateBanner: {
     nodaUpdateAvailable: false,
-    nodaLatestVersion: "0.1.0",
+    nodaLatestVersion: "0.2.0",
     openClawCompatibleUpdate: null,
     openClawBlockedReason: null,
   },
@@ -233,13 +254,95 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
 
   reopenOnboarding: () => set({ showOnboarding: true }),
 
+  refreshRuntimeStatus: async () => {
+    const baseUrl = get().settings.ollamaBaseUrl;
+    const status = await nodaBridge.getRuntimeStatus(baseUrl);
+    set((s) => {
+      const installed = status.ollama.installed_models;
+      let activeModel = s.settings.activeModel;
+      if (
+        installed.length > 0 &&
+        !installed.some((m) => m.toLowerCase() === activeModel.toLowerCase())
+      ) {
+        // Prefer any installed qwen3.5/qwen3 model automatically if default isn't pulled yet
+        const preferred =
+          installed.find((m) => m.toLowerCase().startsWith("qwen3.5")) ??
+          installed.find((m) => m.toLowerCase().startsWith("qwen3")) ??
+          installed[0];
+        if (preferred) activeModel = preferred;
+      }
+      return {
+        runtimeStatus: status,
+        settings: {
+          ...s.settings,
+          activeModel,
+          ollamaVersion: status.ollama.version ?? (status.ollama.reachable ? "online" : "offline"),
+        },
+      };
+    });
+  },
+
+  startLocalServices: async () => {
+    const baseUrl = get().settings.ollamaBaseUrl;
+    const status = await nodaBridge.startLocalServices(baseUrl);
+    set((s) => ({
+      runtimeStatus: status,
+      settings: {
+        ...s.settings,
+        ollamaVersion: status.ollama.version ?? (status.ollama.reachable ? "online" : "offline"),
+      },
+    }));
+  },
+
+  pullModel: async (model) => {
+    set({
+      pullError: null,
+      pullProgress: {
+        model,
+        status: "starting download...",
+        completed: 0,
+        total: 0,
+        percent: 0,
+        done: false,
+      },
+    });
+    try {
+      await nodaBridge.pullOllamaModel(model, get().settings.ollamaBaseUrl);
+      set({ pullProgress: null });
+      await get().refreshRuntimeStatus();
+      set((s) => ({ settings: { ...s.settings, activeModel: model } }));
+    } catch (err) {
+      set({
+        pullProgress: null,
+        pullError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  pushLiveTrace: (trace) =>
+    set((s) => ({
+      activeRun: {
+        ...s.activeRun,
+        currentStepLabel: `${trace.chosen_step} (${trace.status})`,
+        liveTraces: [...s.activeRun.liveTraces, trace],
+        miniChatMessages: [
+          ...s.activeRun.miniChatMessages.slice(-12),
+          { role: "agent", text: `${trace.tool_name}: ${trace.result_summary.slice(0, 120)}` },
+        ],
+      },
+    })),
+
+  setPullProgress: (progress) => set({ pullProgress: progress }),
+
   runBenchmark: async () => {
     const rec = await nodaBridge.runHardwareBenchmark();
     set((s) => ({
       benchmark: rec,
       settings: {
         ...s.settings,
-        activeModel: rec.recommended.tag,
+        activeModel: s.runtimeStatus?.ollama.installed_models.length
+          ? s.settings.activeModel
+          : rec.recommended.tag,
         fallbackModel: rec.fallback.tag,
       },
     }));
@@ -288,7 +391,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
     if (!trimmed) return;
     const state = get();
 
-    // Check Safe Mode
+    // 1. Safe Mode guard
     if (state.settings.safeModeActive && !opts?.dryRun) {
       const chatId = state.activeChatId;
       set((s) => ({
@@ -314,20 +417,18 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
       return;
     }
 
-    // Handle "remember this" compressed memory extraction
+    // 2. "remember this" local memory persistence
     const lower = trimmed.toLowerCase();
     for (const prefix of ["remember this:", "remember that ", "remember: ", "remember this "]) {
       const idx = lower.indexOf(prefix);
       if (idx !== -1) {
         const fact = trimmed.slice(idx + prefix.length).trim();
-        if (fact) {
-          get().addMemory(fact, ["user"]);
-        }
+        if (fact) get().addMemory(fact, ["user"]);
         break;
       }
     }
 
-    // AFK Queue Mode
+    // 3. AFK Queue Mode
     if (opts?.runWhenAfk) {
       set((s) => ({
         queuedRuns: [
@@ -345,7 +446,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
       return;
     }
 
-    // Smart VRAM/RAM Slot Admission Check
+    // 4. Smart VRAM/RAM Slot Guard
     if (state.activeRun.activeSlots >= state.activeRun.maxSafeSlots && !opts?.dryRun) {
       set({
         slotBlockAlert: {
@@ -357,6 +458,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
       return;
     }
 
+    // 5. Prompt Efficiency Plan Preview
     const tps = state.benchmark?.estimated_tokens_per_sec ?? 38;
     const plan = await nodaBridge.buildPromptPlan(
       trimmed,
@@ -369,8 +471,9 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
       return;
     }
 
-    // Execute directly (or Dry-Run preview)
+    // 6. Execute REAL Agent Turn via Rust host (Ollama native tool-calling + Edge/Chrome CDP + Shell/Files)
     const chatId = state.activeChatId;
+    const chosenModel = opts?.forceModel ?? state.settings.activeModel;
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: "user",
@@ -378,7 +481,16 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
       createdAt: new Date().toISOString(),
     };
 
-    const guardCheck = await nodaBridge.evaluateSecurityGuard(trimmed);
+    const memoryContext = state.memoryItems.length
+      ? `# Local Memory\n${state.memoryItems.map((m) => `- ${m.fact}`).join("\n")}`
+      : "";
+
+    const keepAlive =
+      state.settings.resourceProfile === "heavy_apps_3d"
+        ? "60s"
+        : state.settings.resourceProfile === "agent_max_afk"
+          ? "15m"
+          : "5m";
 
     set((s) => ({
       chats: s.chats.map((c) =>
@@ -395,40 +507,39 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
         ...s.activeRun,
         status: "running",
         chatId,
-        currentGoal: plan.optimized_prompt,
-        currentStepLabel: `Step 1/${plan.steps.length}: ${plan.steps[0]?.goal ?? "Processing"}`,
+        currentGoal: trimmed,
+        currentStepLabel: `Running on ${chosenModel} via Ollama...`,
+        liveTraces: [],
         activeSlots: Math.min(s.activeRun.activeSlots + 1, s.activeRun.maxSafeSlots),
-        virtualCursorActive: plan.steps.some((st) => st.tool === "desktop_uia") && !opts?.dryRun,
+        virtualCursorActive: false,
         miniHudOpen: !opts?.dryRun,
-        miniChatMessages: [{ role: "agent", text: `Working on: ${plan.optimized_prompt}` }],
+        miniChatMessages: [{ role: "agent", text: `Starting live execution on ${chosenModel}...` }],
       },
     }));
 
-    const turnId = `turn-${Date.now()}`;
-    const now = new Date().toISOString();
-
-    if (guardCheck.decision === "block") {
-      const blockedTrace: TraceEntry = {
-        id: `tr-${Date.now()}`,
+    try {
+      const result = await nodaBridge.executeAgentPrompt({
         chat_id: chatId,
-        turn_id: turnId,
-        goal: plan.optimized_prompt,
-        chosen_step: "Host Security Guard Pre-Flight",
-        tool_name: "noda_security_guard",
-        command_or_args: trimmed,
-        result_summary: guardCheck.reason ?? "Blocked by Hard Security Guard",
-        status: "blocked",
-        created_at: now,
-      };
+        prompt: trimmed,
+        model: chosenModel,
+        ollama_base_url: state.settings.ollamaBaseUrl,
+        keep_alive: keepAlive,
+        memory_context: memoryContext,
+        dry_run: Boolean(opts?.dryRun),
+        max_steps: 20,
+      });
 
       const assistantMsg: ChatMessage = {
-        id: `a-${Date.now() + 1}`,
+        id: `a-${Date.now()}`,
         role: "assistant",
-        content: `### Blocked by Noda Hard Security Guard\n\n${guardCheck.reason}\n\n- **Rule ID:** \`${guardCheck.rule_id ?? "HOST_POLICY"}\`\n- **Enforcement Layer:** Compiled Rust Host Core (cannot be bypassed by prompts or skills).`,
-        createdAt: now,
-        model: opts?.forceModel ?? state.settings.activeModel,
-        traces: [blockedTrace],
-        guardBlocked: true,
+        content: result.reply,
+        createdAt: new Date().toISOString(),
+        model: result.model,
+        traces: result.traces,
+        guardBlocked: result.guard_blocked,
+        isDryRun: Boolean(opts?.dryRun),
+        missingModel: result.missing_model ?? null,
+        ollamaOffline: result.ollama_offline,
       };
 
       set((s) => ({
@@ -441,64 +552,32 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
           activeSlots: Math.max(0, s.activeRun.activeSlots - 1),
           virtualCursorActive: false,
           miniHudOpen: false,
+          liveTraces: [],
         },
       }));
-      return;
-    }
-
-    // Build structured Live-Trace entries (and sample file rollback diff when apply_patch is involved)
-    const traces: TraceEntry[] = plan.steps.map((st, idx) => {
-      const isPatch = st.tool === "apply_patch" && !opts?.dryRun;
-      return {
-        id: `tr-${Date.now()}-${idx}`,
-        chat_id: chatId,
-        turn_id: turnId,
-        goal: plan.optimized_prompt,
-        chosen_step: `Step ${st.step}: ${st.goal}`,
-        tool_name: st.tool,
-        command_or_args: opts?.dryRun
-          ? `[DRY-RUN] Planned tool call: ${st.tool}("${st.goal}")`
-          : `${st.tool} --goal "${st.goal}"`,
-        result_summary: opts?.dryRun
-          ? "Previewed safely without modifying files or executing OS actions."
-          : `Completed cleanly on ${opts?.forceModel ?? state.settings.activeModel} via OpenClaw Gateway.`,
-        status: "ok",
-        created_at: now,
-        snapshot_id: isPatch ? `snap-${Date.now()}-${idx}` : undefined,
-        file_path: isPatch ? "C:\\Users\\User\\workspace\\config.json" : undefined,
-        unified_diff: isPatch
-          ? `--- before\n+++ after\n@@ -1,3 +1,3 @@\n {\n-  "status": "draft"\n+  "status": "updated_by_noda"\n }`
-          : undefined,
+    } catch (err) {
+      const assistantMsg: ChatMessage = {
+        id: `a-${Date.now()}`,
+        role: "assistant",
+        content: `### Execution Error\n\n${err instanceof Error ? err.message : String(err)}`,
+        createdAt: new Date().toISOString(),
+        model: chosenModel,
+        traces: get().activeRun.liveTraces,
       };
-    });
-
-    const summaryLines = plan.steps
-      .map((st) => `${st.step}. **${st.tool}** — ${st.goal}`)
-      .join("\n");
-
-    const assistantMsg: ChatMessage = {
-      id: `a-${Date.now() + 2}`,
-      role: "assistant",
-      content: opts?.dryRun
-        ? `### Dry-Run Skill Preview (Zero PC Actions Executed)\n\nPlanned atomic steps:\n${summaryLines}\n\nNo files, apps, or shell commands were touched.`
-        : `Completed **${plan.steps.length} atomic step${plan.steps.length > 1 ? "s" : ""}** using \`${opts?.forceModel ?? state.settings.activeModel}\` (${plan.filler_chars_removed > 0 ? `trimmed ${plan.filler_chars_removed} filler chars, ` : ""}est. ${plan.estimated_seconds}s):\n\n${summaryLines}\n\nInspect **Live-Trace ("Why did it do that?")** below to review every step or roll back file edits.`,
-      createdAt: now,
-      model: opts?.forceModel ?? state.settings.activeModel,
-      traces,
-      isDryRun: Boolean(opts?.dryRun),
-    };
-
-    set((s) => ({
-      chats: s.chats.map((c) =>
-        c.id === chatId ? { ...c, messages: [...c.messages, assistantMsg] } : c,
-      ),
-      activeRun: {
-        ...s.activeRun,
-        status: "idle",
-        activeSlots: Math.max(0, s.activeRun.activeSlots - 1),
-        virtualCursorActive: false,
-      },
-    }));
+      set((s) => ({
+        chats: s.chats.map((c) =>
+          c.id === chatId ? { ...c, messages: [...c.messages, assistantMsg] } : c,
+        ),
+        activeRun: {
+          ...s.activeRun,
+          status: "idle",
+          activeSlots: Math.max(0, s.activeRun.activeSlots - 1),
+          virtualCursorActive: false,
+          miniHudOpen: false,
+          liveTraces: [],
+        },
+      }));
+    }
   },
 
   confirmPendingPlan: async () => {
@@ -543,7 +622,13 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
     }
   },
 
-  rollbackTraceSnapshot: (chatId, messageId, traceId) => {
+  rollbackTraceSnapshot: async (chatId, messageId, traceId) => {
+    const chat = get().chats.find((c) => c.id === chatId);
+    const msg = chat?.messages.find((m) => m.id === messageId);
+    const tr = msg?.traces?.find((t) => t.id === traceId);
+    if (tr?.snapshot_id) {
+      await nodaBridge.rollbackFileSnapshot(tr.snapshot_id);
+    }
     set((s) => ({
       chats: s.chats.map((c) =>
         c.id === chatId
@@ -642,27 +727,27 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
   deleteMemory: (id) =>
     set((s) => ({ memoryItems: s.memoryItems.filter((m) => m.id !== id) })),
 
-  pauseOrResumeActiveRun: () =>
-    set((s) => {
-      if (s.activeRun.status === "idle") return s;
-      const nextStatus = s.activeRun.status === "running" ? "paused" : "running";
-      return {
-        activeRun: {
-          ...s.activeRun,
-          status: nextStatus,
-          miniChatMessages: [
-            ...s.activeRun.miniChatMessages,
-            {
-              role: "agent",
-              text:
-                nextStatus === "paused"
-                  ? "Paused via hotkey (not aborted). Press Resume or Escape to continue."
-                  : "Resumed active task.",
-            },
-          ],
-        },
-      };
-    }),
+  pauseOrResumeActiveRun: async () => {
+    if (get().activeRun.status === "idle") return;
+    const isNowPaused = await nodaBridge.togglePauseActiveRun();
+    const nextStatus = isNowPaused ? "paused" : "running";
+    set((s) => ({
+      activeRun: {
+        ...s.activeRun,
+        status: nextStatus,
+        miniChatMessages: [
+          ...s.activeRun.miniChatMessages,
+          {
+            role: "agent",
+            text:
+              nextStatus === "paused"
+                ? "Paused via hotkey (not aborted). Press Resume or Escape to continue."
+                : "Resumed active task.",
+          },
+        ],
+      },
+    }));
+  },
 
   abortActiveRun: async () => {
     await nodaBridge.triggerKillSwitch();
@@ -688,7 +773,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
         miniChatMessages: [
           ...s.activeRun.miniChatMessages,
           { role: "user", text: clean },
-          { role: "agent", text: `Steering received: "${clean}" — adjusting next step immediately.` },
+          { role: "agent", text: `Steering received: "${clean}".` },
         ],
       },
     }));

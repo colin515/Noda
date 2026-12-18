@@ -7,11 +7,15 @@ import {
   ChevronRight,
   Clock,
   Cpu,
+  Download,
+  Globe,
   KeyRound,
+  Loader2,
   Mic,
   Paperclip,
   Pause,
   Play,
+  Power,
   RotateCcw,
   ShieldCheck,
   ShieldX,
@@ -21,17 +25,17 @@ import {
 import { useNodaStore } from "../stores/nodaStore";
 import { BrandMark } from "./BrandMark";
 
-const AVAILABLE_MODELS = [
-  "qwen3.5:3b",
+const RECOMMENDED_MODELS = [
+  "qwen3.5:2b",
   "qwen3.5:4b",
   "qwen3.5:9b",
-  "qwen3.5:14b",
+  "qwen3:14b",
   "qwen3.5:27b",
 ];
 
 const STARTER_PROMPTS = [
-  "Open Antigravity, then paste the build prompt, and then verify MCP connection",
-  "Edit project config file to enable dark mode and show diff",
+  "Open a new YouTube page, check the first 9 videos on the homepage, find the one with the most likes, and stay on that video",
+  "Open GitHub and summarize the top trending Rust repositories today",
   "Remember this: always keep 2 GB VRAM free for Blender and Roblox Studio",
   "winget uninstall Microsoft.Edge (Test Hard Security Guard)",
 ];
@@ -41,7 +45,12 @@ export const ChatView: React.FC = () => {
     chats,
     activeChatId,
     settings,
+    runtimeStatus,
+    pullProgress,
+    pullError,
     updateSettings,
+    startLocalServices,
+    pullModel,
     submitPrompt,
     pendingPlan,
     confirmPendingPlan,
@@ -62,6 +71,16 @@ export const ChatView: React.FC = () => {
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? chats[0];
+  const installedModels = runtimeStatus?.ollama.installed_models ?? [];
+  const ollamaOnline = Boolean(runtimeStatus?.ollama.reachable);
+  const activeModelInstalled = installedModels.some(
+    (m) => m.toLowerCase() === settings.activeModel.toLowerCase(),
+  );
+
+  // Merge installed models first + curated recommendations
+  const allModelOptions = Array.from(
+    new Set([...installedModels, ...RECOMMENDED_MODELS]),
+  );
 
   const handleSend = async () => {
     const text = input.trim();
@@ -75,35 +94,72 @@ export const ChatView: React.FC = () => {
 
   return (
     <div className="flex-1 flex flex-col h-full min-w-0">
-      {/* Subtle ChatGPT Top Bar */}
-      <header className="h-12 px-4 flex items-center justify-between border-b border-[var(--noda-border)] shrink-0">
-        <div className="flex items-center gap-2">
+      {/* Top Bar with Real Live Ollama / Model / Browser / Slot Status */}
+      <header className="h-12 px-4 flex items-center justify-between gap-2 border-b border-[var(--noda-border)] shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
           <select
             value={settings.activeModel}
             onChange={(e) => updateSettings({ activeModel: e.target.value })}
             className="bg-transparent text-sm font-medium px-2 py-1 rounded-lg hover:bg-[var(--noda-surface)] outline-none cursor-pointer"
             aria-label="Active local Ollama model"
           >
-            {AVAILABLE_MODELS.map((m) => (
-              <option key={m} value={m} className="bg-[#212121] text-[#ececec]">
-                {m} (Ollama Local)
-              </option>
-            ))}
+            {allModelOptions.map((m) => {
+              const isInstalled = installedModels.some(
+                (i) => i.toLowerCase() === m.toLowerCase(),
+              );
+              return (
+                <option key={m} value={m} className="bg-[#212121] text-[#ececec]">
+                  {m} {isInstalled ? "(Installed)" : "(Not downloaded)"}
+                </option>
+              );
+            })}
           </select>
-          <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#10a37f]/15 text-[#10a37f] font-medium flex items-center gap-1">
-            <ShieldCheck className="w-3 h-3" />
-            Guard Active
-          </span>
+
+          {!ollamaOnline ? (
+            <button
+              onClick={() => void startLocalServices()}
+              className="text-[11px] px-2.5 py-1 rounded-full bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-medium flex items-center gap-1 transition"
+              title="Start local Ollama server"
+            >
+              <Power className="w-3 h-3" />
+              Start Ollama
+            </button>
+          ) : !activeModelInstalled ? (
+            <button
+              onClick={() => void pullModel(settings.activeModel)}
+              disabled={Boolean(pullProgress)}
+              className="text-[11px] px-2.5 py-1 rounded-full bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 font-medium flex items-center gap-1 transition"
+              title={`Download ${settings.activeModel} into local Ollama`}
+            >
+              <Download className="w-3 h-3" />
+              Pull {settings.activeModel}
+            </button>
+          ) : (
+            <span className="text-[11px] px-2 py-0.5 rounded-full bg-[#10a37f]/15 text-[#10a37f] font-medium flex items-center gap-1">
+              <ShieldCheck className="w-3 h-3" />
+              Ollama Ready
+            </span>
+          )}
+
+          {runtimeStatus?.browser_executable && (
+            <span
+              className="hidden md:inline-flex text-[11px] px-2 py-0.5 rounded-full bg-[var(--noda-surface)] text-[var(--noda-muted)] items-center gap-1"
+              title={`Real CDP Browser: ${runtimeStatus.browser_executable}`}
+            >
+              <Globe className="w-3 h-3 text-[#10a37f]" />
+              Browser CDP
+            </span>
+          )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={requestDemoVaultPrompt}
             className="text-xs px-2.5 py-1 rounded-lg border border-[var(--noda-border)] hover:bg-[var(--noda-surface)] flex items-center gap-1.5 text-[var(--noda-muted)] hover:text-[var(--noda-text)] transition"
             title="Test Ephemeral Login / 2FA Vault prompt"
           >
             <KeyRound className="w-3.5 h-3.5 text-[#10a37f]" />
-            <span>Vault Prompt</span>
+            <span>Vault</span>
           </button>
 
           <div
@@ -112,25 +168,47 @@ export const ChatView: React.FC = () => {
           >
             <Cpu className="w-3.5 h-3.5 text-[#10a37f]" />
             <span>
-              Active Slots: <strong>{activeRun.activeSlots}</strong> / {activeRun.maxSafeSlots}
+              Slots: <strong>{activeRun.activeSlots}</strong> / {activeRun.maxSafeSlots}
             </span>
           </div>
         </div>
       </header>
 
+      {/* Live Model Pull Progress Banner */}
+      {pullProgress && (
+        <div className="px-4 py-2 bg-sky-500/15 border-b border-sky-500/30 text-xs flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
+            <span>
+              Downloading <strong>{pullProgress.model}</strong> into Ollama: {pullProgress.status} ({pullProgress.percent.toFixed(0)}%)
+            </span>
+          </div>
+          <div className="w-40 h-2 rounded-full bg-black/40 overflow-hidden">
+            <div
+              className="h-full bg-sky-400 transition-all"
+              style={{ width: `${Math.min(100, Math.max(2, pullProgress.percent))}%` }}
+            />
+          </div>
+        </div>
+      )}
+      {pullError && (
+        <div className="px-4 py-2 bg-red-500/15 border-b border-red-500/30 text-xs text-red-200">
+          Model download error: {pullError}
+        </div>
+      )}
+
       {/* Centered Conversation Stream */}
       <main className="flex-1 overflow-y-auto px-4 py-6">
         <div className="max-w-3xl mx-auto space-y-6">
           {activeChat && activeChat.messages.length === 0 ? (
-            <div className="pt-16 pb-8 text-center space-y-6">
+            <div className="pt-14 pb-8 text-center space-y-6">
               <div className="flex justify-center">
                 <BrandMark size={44} />
               </div>
               <div className="space-y-1.5">
                 <h1 className="text-2xl font-semibold tracking-tight">What can Noda help you build or automate?</h1>
                 <p className="text-sm text-[var(--noda-muted)]">
-                  Local-first Windows agent powered by OpenClaw + Ollama ({settings.activeModel}) · Profile:{" "}
-                  <span className="capitalize">{settings.resourceProfile.replace(/_/g, " ")}</span>
+                  Local-first Windows agent · Ollama ({settings.activeModel}) · Live Edge/Chrome CDP Browser Control
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left pt-2">
@@ -175,6 +253,27 @@ export const ChatView: React.FC = () => {
                         <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
                       </div>
 
+                      {/* 1-Click Action Buttons when Ollama is offline or model is missing */}
+                      {msg.missingModel && (
+                        <button
+                          onClick={() => void pullModel(msg.missingModel!)}
+                          disabled={Boolean(pullProgress)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#10a37f] hover:bg-[#0e8f6f] text-white text-xs font-medium transition"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Pull {msg.missingModel} Now (1-Click)
+                        </button>
+                      )}
+                      {msg.ollamaOffline && (
+                        <button
+                          onClick={() => void startLocalServices()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500/25 hover:bg-amber-500/35 text-amber-200 text-xs font-medium transition"
+                        >
+                          <Power className="w-3.5 h-3.5" />
+                          Start Local Ollama &amp; Retry Check
+                        </button>
+                      )}
+
                       {/* Expandable Plain-Text Live-Trace & 1-Click Action Rollback */}
                       {msg.traces && msg.traces.length > 0 && (
                         <div className="rounded-xl border border-[var(--noda-border)] bg-[var(--noda-sidebar)] overflow-hidden">
@@ -188,11 +287,11 @@ export const ChatView: React.FC = () => {
                               ) : (
                                 <ChevronRight className="w-3.5 h-3.5" />
                               )}
-                              Live-Trace ("Why did it do that?") · {msg.traces.length} step
+                              Live-Trace ("Why did it do that?") · {msg.traces.length} real step
                               {msg.traces.length > 1 ? "s" : ""}
                             </span>
                             <span className="text-[10px] uppercase tracking-wider">
-                              {msg.isDryRun ? "Dry-Run" : msg.guardBlocked ? "Guard Blocked" : "Recorded"}
+                              {msg.isDryRun ? "Dry-Run" : msg.guardBlocked ? "Guard Blocked" : "Executed"}
                             </span>
                           </button>
 
@@ -205,11 +304,11 @@ export const ChatView: React.FC = () => {
                                 >
                                   <div className="flex items-center justify-between gap-2">
                                     <span className="text-[#10a37f] font-semibold">
-                                      Goal → {tr.chosen_step}
+                                      {tr.chosen_step}
                                     </span>
                                     <span
                                       className={`px-1.5 py-0.5 rounded text-[10px] ${
-                                        tr.status === "blocked"
+                                        tr.status === "blocked" || tr.status === "error"
                                           ? "bg-red-500/20 text-red-300"
                                           : tr.status === "rolled_back"
                                             ? "bg-amber-500/20 text-amber-300"
@@ -219,10 +318,10 @@ export const ChatView: React.FC = () => {
                                       {tr.status}
                                     </span>
                                   </div>
-                                  <div className="text-[var(--noda-muted)]">
-                                    Tool/Command: <span className="text-[var(--noda-text)]">{tr.command_or_args}</span>
+                                  <div className="text-[var(--noda-muted)] break-all">
+                                    Tool/Args: <span className="text-[var(--noda-text)]">{tr.command_or_args}</span>
                                   </div>
-                                  <div className="text-[var(--noda-muted)]">
+                                  <div className="text-[var(--noda-muted)] break-all">
                                     Result: <span className="text-[var(--noda-text)]">{tr.result_summary}</span>
                                   </div>
 
@@ -234,7 +333,7 @@ export const ChatView: React.FC = () => {
                                       {tr.status !== "rolled_back" && (
                                         <button
                                           onClick={() =>
-                                            rollbackTraceSnapshot(activeChat.id, msg.id, tr.id)
+                                            void rollbackTraceSnapshot(activeChat.id, msg.id, tr.id)
                                           }
                                           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 text-[11px] font-sans font-medium transition"
                                         >
@@ -257,6 +356,38 @@ export const ChatView: React.FC = () => {
             ))
           )}
 
+          {/* Live Running Real-Time Trace Stream */}
+          {activeRun.status !== "idle" && (
+            <div className="p-4 rounded-2xl border border-[#10a37f]/40 bg-[var(--noda-sidebar)] space-y-2">
+              <div className="flex items-center justify-between text-xs font-medium">
+                <span className="flex items-center gap-2 text-[#10a37f]">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  {activeRun.status === "paused"
+                    ? "Paused (press Escape or Resume to continue)"
+                    : activeRun.currentStepLabel || "Executing real tools..."}
+                </span>
+                <span className="text-[11px] text-[var(--noda-muted)]">
+                  {activeRun.liveTraces.length} step(s) completed
+                </span>
+              </div>
+              {activeRun.liveTraces.length > 0 && (
+                <div className="space-y-1.5 pt-1 font-mono text-[11px]">
+                  {activeRun.liveTraces.map((tr) => (
+                    <div
+                      key={tr.id}
+                      className="px-2.5 py-1.5 rounded-lg bg-[var(--noda-bg)] border border-[var(--noda-border)] flex items-center justify-between gap-2"
+                    >
+                      <span className="truncate">
+                        <strong className="text-[#10a37f]">{tr.tool_name}</strong>: {tr.result_summary}
+                      </span>
+                      <span className="text-[10px] text-emerald-300 shrink-0">{tr.status}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Prompt Cost / Speed Preview Card */}
           {pendingPlan && (
             <div className="p-4 rounded-2xl border border-[#10a37f]/40 bg-[var(--noda-sidebar)] space-y-3">
@@ -266,8 +397,7 @@ export const ChatView: React.FC = () => {
                   Prompt Efficiency Plan Preview
                 </div>
                 <span className="text-xs text-[var(--noda-muted)]">
-                  ~{pendingPlan.plan.estimated_seconds}s on {settings.activeModel} ·{" "}
-                  {pendingPlan.plan.filler_chars_removed} filler chars stripped
+                  ~{pendingPlan.plan.estimated_seconds}s on {settings.activeModel}
                 </span>
               </div>
               <ol className="space-y-1.5 text-xs">
@@ -300,7 +430,7 @@ export const ChatView: React.FC = () => {
                     Cancel
                   </button>
                   <button
-                    onClick={confirmPendingPlan}
+                    onClick={() => void confirmPendingPlan()}
                     className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-[#10a37f] hover:bg-[#0e8f6f] text-white"
                   >
                     Run Plan
@@ -319,19 +449,19 @@ export const ChatView: React.FC = () => {
               <p className="text-xs text-amber-100/90">{slotBlockAlert.reason}</p>
               <div className="flex flex-wrap gap-2">
                 <button
-                  onClick={() => resolveSlotBlock("queue")}
+                  onClick={() => void resolveSlotBlock("queue")}
                   className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--noda-surface)] hover:bg-[var(--noda-surface-hover)]"
                 >
                   Queue (Auto-start on free slot)
                 </button>
                 <button
-                  onClick={() => resolveSlotBlock("fallback")}
+                  onClick={() => void resolveSlotBlock("fallback")}
                   className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#10a37f] hover:bg-[#0e8f6f] text-white"
                 >
                   Run on Smaller Fallback ({slotBlockAlert.fallbackModel})
                 </button>
                 <button
-                  onClick={() => resolveSlotBlock("afk")}
+                  onClick={() => void resolveSlotBlock("afk")}
                   className="px-3 py-1.5 rounded-lg text-xs border border-[var(--noda-border)] hover:bg-[var(--noda-surface)]"
                 >
                   Run When AFK
@@ -376,7 +506,7 @@ export const ChatView: React.FC = () => {
               placeholder={
                 runWhenAfk
                   ? "Tag task for Run Later / When AFK..."
-                  : "Message Noda (local OpenClaw + Ollama)..."
+                  : "Message Noda (runs real local Ollama tools + Edge/Chrome CDP)..."
               }
               className="w-full resize-none bg-transparent text-sm outline-none placeholder:text-[var(--noda-muted)]"
             />
@@ -421,7 +551,7 @@ export const ChatView: React.FC = () => {
                   <>
                     <button
                       type="button"
-                      onClick={pauseOrResumeActiveRun}
+                      onClick={() => void pauseOrResumeActiveRun()}
                       className="p-2 rounded-full bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 transition"
                       title={`Pause / Resume (${settings.pauseHotkey})`}
                     >
@@ -444,7 +574,7 @@ export const ChatView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleSend()}
-                  disabled={!input.trim()}
+                  disabled={!input.trim() || activeRun.status === "running"}
                   className="p-2 rounded-full bg-[var(--noda-text)] text-[var(--noda-bg)] disabled:opacity-30 hover:opacity-90 transition"
                   title="Send prompt"
                 >
@@ -454,8 +584,8 @@ export const ChatView: React.FC = () => {
             </div>
           </div>
           <div className="text-center text-[11px] text-[var(--noda-muted)] mt-2">
-            Noda runs 100% locally via OpenClaw + Ollama · User data stored in{" "}
-            <code>%APPDATA%\Noda</code> · Press <code>{settings.pauseHotkey}</code> to pause active runs
+            Noda v{settings.nodaVersion} · Real Ollama + Edge/Chrome CDP + OpenClaw · Data in{" "}
+            <code>%APPDATA%\Noda</code> · Press <code>{settings.pauseHotkey}</code> to pause
           </div>
         </div>
       </footer>

@@ -17,7 +17,7 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | **Node.js 24 LTS (Portable)** | `MIT` | OpenJS Foundation & Node.js contributors |
 | **NSIS** | `Zlib` | Nullsoft, Inc. & NSIS Contributors |
 
-## Audited Dependency Inventory (404 Packages: 186 Rust Crates, 218 npm Packages)
+## Audited Dependency Inventory (469 Packages: 250 Rust Crates, 219 npm Packages)
 
 | Ecosystem | Package | License | Attribution |
 | :--- | :--- | :--- | :--- |
@@ -54,6 +54,7 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | npm | `@tailwindcss/oxide-wasm32-wasi@4.3.5` | `MIT` | @tailwindcss/oxide-wasm32-wasi contributors |
 | npm | `@tailwindcss/oxide@4.3.5` | `MIT` | @tailwindcss/oxide contributors |
 | npm | `@tailwindcss/vite@4.3.5` | `MIT` | @tailwindcss/vite contributors |
+| npm | `@tauri-apps/api@2.13.0` | `Apache-2.0 OR MIT` | @tauri-apps/api contributors |
 | npm | `@types/babel__core@7.20.5` | `MIT` | @types/babel__core contributors |
 | npm | `@types/babel__generator@7.27.1` | `MIT` | @types/babel__generator contributors |
 | npm | `@types/babel__template@7.4.4` | `MIT` | @types/babel__template contributors |
@@ -85,9 +86,11 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | cargo | `android_system_properties@0.1.7` | `MIT OR Apache-2.0` | Nicolas Silva <nical@fastmail.com> |
 | cargo | `anyhow@1.0.105` | `MIT OR Apache-2.0` | David Tolnay <dtolnay@gmail.com> |
 | npm | `assertion-error@2.0.1` | `MIT` | Jake Luer <jake@qualiancy.com> (http://qualiancy.com) |
+| cargo | `atomic-waker@1.1.2` | `Apache-2.0 OR MIT` | Stjepan Glavina <stjepang@gmail.com>, Contributors to futures-rs |
 | cargo | `autocfg@1.5.2` | `Apache-2.0 OR MIT` | Josh Stone <cuviper@gmail.com> |
 | npm | `bail@2.0.2` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | cargo | `base64@0.22.1` | `MIT OR Apache-2.0` | Marshall Pierce <marshall@mpierce.org> |
+| cargo | `base64@0.23.1` | `MIT OR Apache-2.0` | Marshall Pierce <marshall@mpierce.org> |
 | npm | `baseline-browser-mapping@2.11.44` | `Apache-2.0` | baseline-browser-mapping contributors |
 | cargo | `bitflags@2.13.2` | `MIT OR Apache-2.0` | The Rust Project Developers |
 | cargo | `block-buffer@0.10.4` | `MIT OR Apache-2.0` | RustCrypto Developers |
@@ -100,7 +103,9 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | npm | `caniuse-lite@1.0.30001835` | `CC-BY-4.0` | Ben Briggs |
 | cargo | `cc@1.15.0` | `MIT OR Apache-2.0` | cc contributors |
 | npm | `ccount@2.0.1` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
+| cargo | `cfg_aliases@0.2.2` | `MIT` | Zicklag <zicklag@katharostech.com> |
 | cargo | `cfg-if@1.0.5` | `MIT OR Apache-2.0` | Alex Crichton <alex@alexcrichton.com> |
+| cargo | `chacha20@0.10.2` | `MIT OR Apache-2.0` | RustCrypto Developers |
 | npm | `chai@5.3.3` | `MIT` | Jake Luer <jake@alogicalparadox.com> |
 | npm | `character-entities-html4@2.1.0` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | npm | `character-entities-legacy@3.0.0` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
@@ -112,12 +117,14 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | npm | `convert-source-map@2.0.0` | `MIT` | Thorsten Lorenz |
 | cargo | `core-foundation-sys@0.8.7` | `MIT OR Apache-2.0` | The Servo Project Developers |
 | cargo | `cpufeatures@0.2.17` | `MIT OR Apache-2.0` | RustCrypto Developers |
+| cargo | `cpufeatures@0.3.2` | `MIT OR Apache-2.0` | RustCrypto Developers |
 | cargo | `crc32fast@1.5.6` | `MIT OR Apache-2.0` | Sam Rijs <srijs@airpost.net>, Alex Crichton <alex@alexcrichton.com> |
 | cargo | `crossbeam-deque@0.8.8` | `MIT OR Apache-2.0` | crossbeam-deque contributors |
 | cargo | `crossbeam-epoch@0.9.21` | `MIT OR Apache-2.0` | crossbeam-epoch contributors |
 | cargo | `crossbeam-utils@0.8.23` | `MIT OR Apache-2.0` | crossbeam-utils contributors |
 | cargo | `crypto-common@0.1.7` | `MIT OR Apache-2.0` | RustCrypto Developers |
 | npm | `csstype@3.2.4` | `MIT` | Fredrik Nicol <fredrik.nicol@gmail.com> |
+| cargo | `data-encoding@2.11.1` | `MIT` | data-encoding contributors |
 | npm | `debug@4.4.3` | `MIT` | Josh Junon (https://github.com/qix-) |
 | npm | `decode-named-character-reference@1.3.0` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | npm | `deep-eql@5.0.2` | `MIT` | Jake Luer <jake@alogicalparadox.com> |
@@ -147,11 +154,17 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | cargo | `find-msvc-tools@0.1.18` | `MIT OR Apache-2.0` | find-msvc-tools contributors |
 | cargo | `flate2@1.1.11` | `MIT OR Apache-2.0` | Alex Crichton <alex@alexcrichton.com>, Josh Triplett <josh@joshtriplett.org> |
 | cargo | `form_urlencoded@1.2.3` | `MIT OR Apache-2.0` | The rust-url developers |
+| cargo | `futures-channel@0.3.34` | `MIT OR Apache-2.0` | futures-channel contributors |
 | cargo | `futures-core@0.3.34` | `MIT OR Apache-2.0` | futures-core contributors |
+| cargo | `futures-io@0.3.34` | `MIT OR Apache-2.0` | futures-io contributors |
+| cargo | `futures-macro@0.3.34` | `MIT OR Apache-2.0` | futures-macro contributors |
+| cargo | `futures-sink@0.3.34` | `MIT OR Apache-2.0` | futures-sink contributors |
 | cargo | `futures-task@0.3.34` | `MIT OR Apache-2.0` | futures-task contributors |
 | cargo | `futures-util@0.3.34` | `MIT OR Apache-2.0` | futures-util contributors |
 | cargo | `generic-array@0.14.7` | `MIT` | Bartłomiej Kamiński <fizyk20@gmail.com>, Aaron Trent <novacrazy@gmail.com> |
 | npm | `gensync@1.0.0-beta.2` | `MIT` | Logan Smyth <loganfsmyth@gmail.com> |
+| cargo | `getrandom@0.2.17` | `MIT OR Apache-2.0` | The Rand Project Developers |
+| cargo | `getrandom@0.3.4` | `MIT OR Apache-2.0` | The Rand Project Developers |
 | cargo | `getrandom@0.4.4` | `MIT OR Apache-2.0` | The Rand Project Developers |
 | npm | `graceful-fs@4.2.12` | `BlueOak-1.0.0` | graceful-fs contributors |
 | cargo | `hashbrown@0.14.5` | `MIT OR Apache-2.0` | Amanieu d'Antras <amanieu@gmail.com> |
@@ -160,6 +173,13 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | npm | `hast-util-whitespace@3.0.0` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | cargo | `hex@0.4.3` | `MIT OR Apache-2.0` | KokaKiwi <kokakiwi@kokakiwi.net> |
 | npm | `html-url-attributes@3.0.1` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
+| cargo | `http-body-util@0.1.5` | `MIT` | Carl Lerche <me@carllerche.com>, Lucio Franco <luciofranco14@gmail.com>, Sean McArthur <sean@seanmonstar.com> |
+| cargo | `http-body@1.1.0` | `MIT` | Carl Lerche <me@carllerche.com>, Lucio Franco <luciofranco14@gmail.com>, Sean McArthur <sean@seanmonstar.com> |
+| cargo | `http@1.6.0` | `MIT OR Apache-2.0` | Alex Crichton <alex@alexcrichton.com>, Carl Lerche <me@carllerche.com>, Sean McArthur <sean@seanmonstar.com> |
+| cargo | `httparse@1.10.1` | `MIT OR Apache-2.0` | Sean McArthur <sean@seanmonstar.com> |
+| cargo | `hyper-rustls@0.27.11` | `Apache-2.0 OR ISC OR MIT` | hyper-rustls contributors |
+| cargo | `hyper-util@0.1.22` | `MIT` | Sean McArthur <sean@seanmonstar.com> |
+| cargo | `hyper@1.13.1` | `MIT` | Sean McArthur <sean@seanmonstar.com> |
 | cargo | `iana-time-zone-haiku@0.1.2` | `MIT OR Apache-2.0` | René Kijewski <crates.io@k6i.de> |
 | cargo | `iana-time-zone@0.1.65` | `MIT OR Apache-2.0` | Andrew Straw <strawman@astraw.com>, René Kijewski <rene.kijewski@fu-berlin.de>, Ryan Lopopolo <rjl@hyperbo.la> |
 | cargo | `icu_collections@2.4.0` | `Unicode-3.0` | The ICU4X Project Developers |
@@ -173,6 +193,7 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | cargo | `idna@1.1.0` | `MIT OR Apache-2.0` | The rust-url developers |
 | cargo | `image@0.25.10` | `MIT OR Apache-2.0` | The image-rs Developers |
 | npm | `inline-style-parser@0.2.9` | `MIT` | inline-style-parser contributors |
+| cargo | `ipnet@2.12.3` | `MIT OR Apache-2.0` | Kris Price <kris@krisprice.nz> |
 | npm | `is-alphabetical@2.0.1` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | npm | `is-alphanumerical@2.0.1` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | npm | `is-decimal@2.0.1` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
@@ -197,6 +218,7 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | npm | `longest-streak@3.1.0` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | npm | `loupe@3.2.1` | `MIT` | Veselin Todorov <hi@vesln.com> |
 | npm | `lru-cache@5.1.1` | `ISC` | Isaac Z. Schlueter <i@izs.me> |
+| cargo | `lru-slab@0.1.3` | `MIT OR Apache-2.0 OR Zlib` | Benjamin Saunders <ben.e.saunders@gmail.com> |
 | npm | `lucide-react@0.475.0` | `ISC` | Eric Fennis |
 | npm | `magic-string@0.30.21` | `MIT` | Rich Harris |
 | npm | `magic-string@1.5.1` | `MIT` | Rich Harris |
@@ -271,11 +293,22 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | cargo | `png@0.18.1` | `MIT OR Apache-2.0` | The image-rs Developers |
 | npm | `postcss@8.5.35` | `MIT` | Andrey Sitnik <andrey@sitnik.es> |
 | cargo | `potential_utf@0.1.6` | `Unicode-3.0` | The ICU4X Project Developers |
+| cargo | `ppv-lite86@0.2.21` | `MIT OR Apache-2.0` | The CryptoCorrosion Contributors |
 | cargo | `proc-macro2@1.0.107` | `MIT OR Apache-2.0` | David Tolnay <dtolnay@gmail.com>, Alex Crichton <alex@alexcrichton.com> |
 | npm | `property-information@7.2.0` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | cargo | `pxfm@0.2.2` | `BSD-3-Clause OR Apache-2.0` | Radzivon Bartoshyk |
+| cargo | `quinn-proto@0.11.19` | `MIT OR Apache-2.0` | quinn-proto contributors |
+| cargo | `quinn-udp@0.5.16` | `MIT OR Apache-2.0` | quinn-udp contributors |
+| cargo | `quinn@0.11.12` | `MIT OR Apache-2.0` | quinn contributors |
 | cargo | `quote@1.0.47` | `MIT OR Apache-2.0` | David Tolnay <dtolnay@gmail.com> |
+| cargo | `r-efi@5.3.0` | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | r-efi contributors |
 | cargo | `r-efi@7.2.0` | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | r-efi contributors |
+| cargo | `rand_chacha@0.9.0` | `MIT OR Apache-2.0` | The Rand Project Developers, The Rust Project Developers, The CryptoCorrosion Contributors |
+| cargo | `rand_core@0.10.1` | `MIT OR Apache-2.0` | The Rand Project Developers |
+| cargo | `rand_core@0.9.5` | `MIT OR Apache-2.0` | The Rand Project Developers, The Rust Project Developers |
+| cargo | `rand_pcg@0.10.3` | `MIT OR Apache-2.0` | The Rand Project Developers |
+| cargo | `rand@0.10.5` | `MIT OR Apache-2.0` | The Rand Project Developers, The Rust Project Developers |
+| cargo | `rand@0.9.5` | `MIT OR Apache-2.0` | The Rand Project Developers, The Rust Project Developers |
 | cargo | `rayon-core@1.13.0` | `MIT OR Apache-2.0` | rayon-core contributors |
 | cargo | `rayon@1.12.0` | `MIT OR Apache-2.0` | rayon contributors |
 | npm | `react-dom@19.3.1` | `MIT` | react-dom contributors |
@@ -290,10 +323,17 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | npm | `remark-parse@11.0.0` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | npm | `remark-rehype@11.1.2` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | npm | `remark-stringify@11.0.0` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
+| cargo | `reqwest@0.12.28` | `MIT OR Apache-2.0` | Sean McArthur <sean@seanmonstar.com> |
+| cargo | `ring@0.17.14` | `Apache-2.0 AND ISC` | ring contributors |
 | npm | `rollup@4.71.1` | `MIT` | Rich Harris |
 | cargo | `rusqlite@0.32.1` | `MIT` | The rusqlite developers |
+| cargo | `rustc-hash@2.1.5` | `Apache-2.0 OR MIT` | The Rust Project Developers |
 | cargo | `rustix@1.1.6` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | Dan Gohman <dev@sunfishcode.online>, Jakub Konka <kubkon@jakubkonka.com> |
+| cargo | `rustls-pki-types@1.16.0` | `MIT OR Apache-2.0` | rustls-pki-types contributors |
+| cargo | `rustls-webpki@0.103.17` | `ISC` | rustls-webpki contributors |
+| cargo | `rustls@0.23.49` | `Apache-2.0 OR ISC OR MIT` | rustls contributors |
 | cargo | `rustversion@1.0.23` | `MIT OR Apache-2.0` | David Tolnay <dtolnay@gmail.com> |
+| cargo | `ryu@1.0.23` | `Apache-2.0 OR BSL-1.0` | David Tolnay <dtolnay@gmail.com> |
 | npm | `scheduler@0.28.0` | `MIT` | scheduler contributors |
 | cargo | `scopeguard@1.2.0` | `MIT OR Apache-2.0` | bluss |
 | cargo | `semver@1.0.28` | `MIT OR Apache-2.0` | David Tolnay <dtolnay@gmail.com> |
@@ -301,7 +341,9 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | cargo | `serde_core@1.0.230` | `MIT OR Apache-2.0` | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> |
 | cargo | `serde_derive@1.0.230` | `MIT OR Apache-2.0` | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> |
 | cargo | `serde_json@1.0.157` | `MIT OR Apache-2.0` | serde_json contributors |
+| cargo | `serde_urlencoded@0.7.1` | `MIT/Apache-2.0` | Anthony Ramine <n.oxyde@gmail.com> |
 | cargo | `serde@1.0.230` | `MIT OR Apache-2.0` | Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com> |
+| cargo | `sha1@0.10.7` | `MIT OR Apache-2.0` | RustCrypto Developers |
 | cargo | `sha2@0.10.9` | `MIT OR Apache-2.0` | RustCrypto Developers |
 | cargo | `sharded-slab@0.1.7` | `MIT` | Eliza Weisman <eliza@buoyant.io> |
 | cargo | `shlex@2.0.1` | `MIT OR Apache-2.0` | comex <comexk@gmail.com>, Fenhl <fenhl@fenhl.net>, Adrian Taylor <adetaylor@chromium.org>, Alex Touchet <alextouchet@outlook.com>, Daniel Parks <dp+git@oxidized.org>, Garrett Berg <googberg@gmail.com> |
@@ -320,8 +362,10 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | npm | `stringify-entities@4.0.5` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | npm | `strip-literal@3.1.0` | `MIT` | Anthony Fu <anthonyfu117@hotmail.com> |
 | npm | `style-to-object@2.0.2` | `MIT` | Mark <mark@remarkablemark.org> |
+| cargo | `subtle@2.6.1` | `BSD-3-Clause` | Isis Lovecruft <isis@patternsinthevoid.net>, Henry de Valence <hdevalence@hdevalence.ca> |
 | cargo | `syn@2.0.119` | `MIT OR Apache-2.0` | David Tolnay <dtolnay@gmail.com> |
 | cargo | `syn@3.0.10` | `MIT OR Apache-2.0` | David Tolnay <dtolnay@gmail.com> |
+| cargo | `sync_wrapper@1.0.3` | `Apache-2.0` | Actyx AG <developer@actyx.io> |
 | cargo | `synstructure@0.14.0` | `MIT` | Nika Layzell <nika@thelayzells.com> |
 | cargo | `sysinfo@0.33.1` | `MIT` | Guillaume Gomez <guillaume1.gomez@gmail.com> |
 | npm | `tailwindcss@4.3.5` | `MIT` | tailwindcss contributors |
@@ -337,8 +381,16 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | npm | `tinyrainbow@2.0.0` | `MIT` | tinyrainbow contributors |
 | npm | `tinyspy@4.0.6` | `MIT` | tinyspy contributors |
 | cargo | `tinystr@0.8.5` | `Unicode-3.0` | The ICU4X Project Developers |
+| cargo | `tinyvec@1.13.3` | `Zlib OR Apache-2.0 OR MIT` | Lokathor <zefria@gmail.com> |
 | cargo | `tokio-macros@2.7.2` | `MIT` | Tokio Contributors <team@tokio.rs> |
+| cargo | `tokio-rustls@0.26.6` | `MIT OR Apache-2.0` | tokio-rustls contributors |
+| cargo | `tokio-tungstenite@0.26.2` | `MIT` | Daniel Abramov <dabramov@snapview.de>, Alexey Galakhov <agalakhov@snapview.de> |
+| cargo | `tokio-util@0.7.20` | `MIT` | Tokio Contributors <team@tokio.rs> |
 | cargo | `tokio@1.54.2` | `MIT` | Tokio Contributors <team@tokio.rs> |
+| cargo | `tower-http@0.6.11` | `MIT` | Tower Maintainers <team@tower-rs.com> |
+| cargo | `tower-layer@0.3.3` | `MIT` | Tower Maintainers <team@tower-rs.com> |
+| cargo | `tower-service@0.3.3` | `MIT` | Tower Maintainers <team@tower-rs.com> |
+| cargo | `tower@0.5.3` | `MIT` | Tower Maintainers <team@tower-rs.com> |
 | cargo | `tracing-attributes@0.1.32` | `MIT` | Tokio Contributors <team@tokio.rs>, Eliza Weisman <eliza@buoyant.io>, David Barsky <dbarsky@amazon.com> |
 | cargo | `tracing-core@0.1.37` | `MIT` | Tokio Contributors <team@tokio.rs> |
 | cargo | `tracing-log@0.2.0` | `MIT` | Tokio Contributors <team@tokio.rs> |
@@ -347,6 +399,8 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | cargo | `tracing@0.1.45` | `MIT` | Eliza Weisman <eliza@buoyant.io>, Tokio Contributors <team@tokio.rs> |
 | npm | `trim-lines@3.0.1` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | npm | `trough@2.2.0` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
+| cargo | `try-lock@0.2.5` | `MIT` | Sean McArthur <sean@seanmonstar.com> |
+| cargo | `tungstenite@0.26.2` | `MIT OR Apache-2.0` | Alexey Galakhov, Daniel Abramov |
 | cargo | `typenum@1.20.1` | `MIT OR Apache-2.0` | typenum contributors |
 | npm | `typescript@5.9.3` | `Apache-2.0` | Microsoft Corp. |
 | cargo | `unicode-ident@1.0.27` | `(MIT OR Apache-2.0) AND Unicode-3.0` | David Tolnay <dtolnay@gmail.com> |
@@ -356,9 +410,11 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | npm | `unist-util-stringify-position@4.0.0` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | npm | `unist-util-visit-parents@6.1.0` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
 | npm | `unist-util-visit@5.2.0` | `MIT` | Titus Wormer <tituswormer@gmail.com> (https://wooorm.com) |
+| cargo | `untrusted@0.9.0` | `ISC` | Brian Smith <brian@briansmith.org> |
 | npm | `update-browserslist-db@1.4.0` | `MIT` | Andrey Sitnik <andrey@sitnik.es> |
 | cargo | `url@2.5.9` | `MIT OR Apache-2.0` | The rust-url developers |
 | cargo | `utf_types@1.0.0` | `Apache-2.0 OR MIT` | Henri Sivonen <hsivonen@hsivonen.fi> |
+| cargo | `utf-8@0.7.6` | `MIT OR Apache-2.0` | Simon Sapin <simon.sapin@exyr.org> |
 | cargo | `utf8_iter@1.1.0` | `Apache-2.0 OR MIT` | Henri Sivonen <hsivonen@hsivonen.fi> |
 | cargo | `uuid@1.29.3` | `Apache-2.0 OR MIT` | uuid contributors |
 | cargo | `valuable@0.1.1` | `MIT` | valuable contributors |
@@ -370,11 +426,18 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | npm | `vite@6.4.6` | `MIT` | Evan You |
 | npm | `vite@7.3.8` | `MIT` | Evan You |
 | npm | `vitest@3.2.7` | `MIT` | Anthony Fu <anthonyfu117@hotmail.com> |
+| cargo | `want@0.3.2` | `MIT` | Sean McArthur <sean@seanmonstar.com> |
 | cargo | `wasi@0.11.1+wasi-snapshot-preview1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | The Cranelift Project Developers |
+| cargo | `wasip2@1.0.4+wasi-0.2.12` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | wasip2 contributors |
+| cargo | `wasm-bindgen-futures@0.4.80` | `MIT OR Apache-2.0` | The wasm-bindgen Developers |
 | cargo | `wasm-bindgen-macro-support@0.2.130` | `MIT OR Apache-2.0` | The wasm-bindgen Developers |
 | cargo | `wasm-bindgen-macro@0.2.130` | `MIT OR Apache-2.0` | The wasm-bindgen Developers |
 | cargo | `wasm-bindgen-shared@0.2.130` | `MIT OR Apache-2.0` | The wasm-bindgen Developers |
 | cargo | `wasm-bindgen@0.2.130` | `MIT OR Apache-2.0` | The wasm-bindgen Developers |
+| cargo | `wasm-streams@0.4.2` | `MIT OR Apache-2.0` | Mattias Buelens <mattias@buelens.com> |
+| cargo | `web-sys@0.3.107` | `MIT OR Apache-2.0` | The wasm-bindgen Developers |
+| cargo | `web-time@1.1.0` | `MIT OR Apache-2.0` | web-time contributors |
+| cargo | `webpki-roots@1.0.12` | `CDLA-Permissive-2.0` | webpki-roots contributors |
 | npm | `why-is-node-running@2.3.0` | `MIT` | Mathias Buus (@mafintosh) |
 | cargo | `winapi-i686-pc-windows-gnu@0.4.0` | `MIT/Apache-2.0` | Peter Atashian <retep998@gmail.com> |
 | cargo | `winapi-x86_64-pc-windows-gnu@0.4.0` | `MIT/Apache-2.0` | Peter Atashian <retep998@gmail.com> |
@@ -402,10 +465,12 @@ Noda is licensed under the **MIT License** and strictly audits all bundled and t
 | cargo | `windows-result@0.4.1` | `MIT OR Apache-2.0` | windows-result contributors |
 | cargo | `windows-strings@0.1.0` | `MIT OR Apache-2.0` | Microsoft |
 | cargo | `windows-strings@0.5.1` | `MIT OR Apache-2.0` | windows-strings contributors |
+| cargo | `windows-sys@0.52.0` | `MIT OR Apache-2.0` | Microsoft |
 | cargo | `windows-sys@0.61.2` | `MIT OR Apache-2.0` | windows-sys contributors |
 | cargo | `windows-targets@0.52.6` | `MIT OR Apache-2.0` | Microsoft |
 | cargo | `windows@0.57.0` | `MIT OR Apache-2.0` | Microsoft |
 | cargo | `windows@0.58.0` | `MIT OR Apache-2.0` | Microsoft |
+| cargo | `wit-bindgen@0.57.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | Alex Crichton <alex@alexcrichton.com> |
 | cargo | `writeable@0.6.4` | `Unicode-3.0` | The ICU4X Project Developers |
 | npm | `yallist@3.1.1` | `ISC` | Isaac Z. Schlueter <i@izs.me> (http://blog.izs.me/) |
 | cargo | `yoke-derive@0.8.4` | `Unicode-3.0` | Manish Goregaokar <manishsmail@gmail.com> |

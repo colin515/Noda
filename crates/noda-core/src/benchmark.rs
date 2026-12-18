@@ -44,23 +44,23 @@ pub struct BenchmarkRecommendation {
 pub fn curated_model_catalog() -> Vec<ModelCandidate> {
     vec![
         ModelCandidate {
-            tag: "qwen3.5:3b".into(),
-            display_name: "Qwen 3.5 3B (Ultra-Light)".into(),
+            tag: "qwen3.5:2b".into(),
+            display_name: "Qwen 3.5 2B (Ultra-Light)".into(),
             quantization: "Q4_K_M".into(),
             estimated_vram_mb: 2300,
             estimated_ram_mb: 3200,
             min_vram_mb: 0,
-            fallback_tag: "qwen3.5:3b".into(),
+            fallback_tag: "qwen3.5:2b".into(),
             summary: "Fastest footprint for 4 GB VRAM GPUs, integrated graphics, or CPU-only PCs.".into(),
         },
         ModelCandidate {
             tag: "qwen3.5:4b".into(),
             display_name: "Qwen 3.5 4B (Compact)".into(),
             quantization: "Q4_K_M".into(),
-            estimated_vram_mb: 3100,
-            estimated_ram_mb: 4200,
+            estimated_vram_mb: 3400,
+            estimated_ram_mb: 4400,
             min_vram_mb: 5120,
-            fallback_tag: "qwen3.5:3b".into(),
+            fallback_tag: "qwen3.5:2b".into(),
             summary: "Strong tool calling for 6 GB VRAM GPUs while keeping Chrome and IDEs smooth.".into(),
         },
         ModelCandidate {
@@ -71,11 +71,11 @@ pub fn curated_model_catalog() -> Vec<ModelCandidate> {
             estimated_ram_mb: 7200,
             min_vram_mb: 7680,
             fallback_tag: "qwen3.5:4b".into(),
-            summary: "Ideal for 8 GB–12 GB VRAM / 16 GB+ RAM PCs: crisp reasoning + ~2.2 GB VRAM left for Chrome, Blender, and Roblox Studio.".into(),
+            summary: "Ideal for 8 GB–12 GB VRAM / 16 GB+ RAM PCs: crisp reasoning + ~2.3 GB VRAM left for Chrome, Blender, and Roblox Studio.".into(),
         },
         ModelCandidate {
-            tag: "qwen3.5:14b".into(),
-            display_name: "Qwen 3.5 14B (High Precision)".into(),
+            tag: "qwen3:14b".into(),
+            display_name: "Qwen 3 14B (High Precision)".into(),
             quantization: "Q4_K_M".into(),
             estimated_vram_mb: 9600,
             estimated_ram_mb: 12000,
@@ -90,7 +90,7 @@ pub fn curated_model_catalog() -> Vec<ModelCandidate> {
             estimated_vram_mb: 17500,
             estimated_ram_mb: 20000,
             min_vram_mb: 22528,
-            fallback_tag: "qwen3.5:14b".into(),
+            fallback_tag: "qwen3:14b".into(),
             summary: "Flagship local intelligence for 24 GB+ VRAM / 32 GB+ RAM workstations while keeping 6+ GB VRAM free.".into(),
         },
     ]
@@ -220,6 +220,6 @@ mod tests {
             cpu_brand: "Intel Core i5".into(),
             measured_tokens_per_sec: None,
         });
-        assert_eq!(low.recommended.tag, "qwen3.5:3b");
+        assert_eq!(low.recommended.tag, "qwen3.5:2b");
     }
 }

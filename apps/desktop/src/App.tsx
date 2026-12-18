@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import { ShieldAlert } from "lucide-react";
 import { useNodaStore } from "./stores/nodaStore";
+import { nodaBridge } from "./lib/nodaBridge";
 import { Sidebar } from "./components/Sidebar";
 import { ChatView } from "./components/ChatView";
 import { DotsView } from "./components/DotsView";
@@ -21,18 +22,29 @@ export const App: React.FC = () => {
     pauseOrResumeActiveRun,
     restoreLastKnownGood,
     runBenchmark,
+    refreshRuntimeStatus,
+    pushLiveTrace,
+    setPullProgress,
   } = useNodaStore();
 
   useEffect(() => {
-    void runBenchmark();
-  }, [runBenchmark]);
+    void refreshRuntimeStatus().then(() => runBenchmark());
+    const unsubs: Array<() => void> = [];
+    void nodaBridge.subscribeAgentTrace((trace) => pushLiveTrace(trace)).then((u) => unsubs.push(u));
+    void nodaBridge
+      .subscribePullProgress((prog) => setPullProgress(prog.done ? null : prog))
+      .then((u) => unsubs.push(u));
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [refreshRuntimeStatus, runBenchmark, pushLiveTrace, setPullProgress]);
 
   // Configurable Pause Hotkey (default Escape -> pauses without aborting)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (settings.pauseHotkey === "Escape" && e.key === "Escape" && activeRun.status !== "idle") {
         e.preventDefault();
-        pauseOrResumeActiveRun();
+        void pauseOrResumeActiveRun();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -41,7 +53,6 @@ export const App: React.FC = () => {
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--noda-bg)] text-[var(--noda-text)]">
-      {/* Safe Mode Recovery Banner */}
       {settings.safeModeActive && (
         <div className="px-4 py-2 bg-amber-500/20 border-b border-amber-500/40 flex items-center justify-between text-xs text-amber-200 shrink-0">
           <div className="flex items-center gap-2">
@@ -69,7 +80,6 @@ export const App: React.FC = () => {
         {activeSection === "settings" && <SettingsView />}
       </div>
 
-      {/* Overlays */}
       <FloatingMiniHud />
       {activeRun.virtualCursorActive && <VirtualCursorOverlay />}
       <EphemeralVaultModal />

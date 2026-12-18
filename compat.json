@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "nodaVersion": "0.1.0",
+  "nodaVersion": "0.2.0",
   "minSupportedOpenClawVersion": "2026.12.14",
   "maxSupportedOpenClawVersion": "2026.12.99",
   "recommendedOpenClawVersion": "2026.12.15",
   "requiredNodeRange": ">=24.16.0 <25 || >=26.1.0",
-  "releaseNotes": "Initial Noda v0.1.0 verified against OpenClaw v2026.12.15 with native Ollama provider (no /v1), before_tool_call Guard hooks, and grammY Telegram Live-View.",
+  "releaseNotes": "Noda v0.2.0: real multi-turn Ollama native tool-calling executor, live visible Edge/Chrome CDP browser automation, real-time Live-Trace streaming, 1-click Ollama model pull, and verified Node.js v24.24.0 LTS sidecar bootstrap.",
   "breakingChanges": []
 }

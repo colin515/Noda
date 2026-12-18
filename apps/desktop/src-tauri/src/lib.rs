@@ -1,6 +1,12 @@
+use noda_core::agent::{
+    execute_agent_turn, AgentRunRequest, AgentRunResult, AgentRuntimeContext, RunControl,
+};
 use noda_core::benchmark::{recommend_model, BenchmarkRecommendation};
+use noda_core::browser::CdpBrowser;
 use noda_core::guard::{GuardAction, GuardDecision, SecurityGuard};
+use noda_core::ollama::{OllamaClient, OllamaStatus};
 use noda_core::pipeline::{build_prompt_plan as core_build_plan, PromptPlan};
+use noda_core::replay::ReplayStore;
 use noda_core::slots::{ResourceProfile, SlotStatusSnapshot, SmartSlotManager};
 use noda_core::storage::{export_user_backup, NodaPaths};
 use noda_core::updater::{evaluate_openclaw_update, CompatManifest, OpenClawUpdateCheck};
@@ -8,15 +14,20 @@ use noda_core::vault::{EphemeralVault, SecretKind, TargetBinding};
 use noda_core::watchdog::{WatchdogManager, WatchdogState};
 use noda_win32::telemetry::{collect_hardware_spec, collect_live_telemetry};
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{Emitter, Manager, State};
 
 pub struct NodaHostState {
     pub paths: NodaPaths,
     pub guard: SecurityGuard,
-    pub vault: EphemeralVault,
+    pub vault: Arc<EphemeralVault>,
     pub slots: Mutex<SmartSlotManager>,
     pub watchdog: WatchdogManager,
+    pub browser: CdpBrowser,
+    pub agent_control: RunControl,
 }
 
 #[derive(Serialize)]
@@ -30,6 +41,13 @@ struct VaultStoreResult {
 struct BackupExportResult {
     filename: String,
     json: String,
+}
+
+#[derive(Serialize)]
+struct RuntimeStatus {
+    ollama: OllamaStatus,
+    openclaw_gateway_reachable: bool,
+    browser_executable: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -55,6 +73,173 @@ struct GithubApiAsset {
     browser_download_url: String,
 }
 
+fn spawn_detached_hidden(mut cmd: Command) {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let _ = cmd.spawn();
+}
+
+async fn check_openclaw_gateway_reachable() -> bool {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(800))
+        .build()
+        .ok();
+    let Some(c) = client else { return false };
+    c.get("http://127.0.0.1:18789/")
+        .send()
+        .await
+        .map(|r| r.status().is_success() || r.status().as_u16() == 426 || r.status().as_u16() == 404)
+        .unwrap_or(false)
+}
+
+fn try_launch_local_ollama() {
+    #[cfg(target_os = "windows")]
+    {
+        let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        let candidates = [
+            PathBuf::from(&local).join(r"Programs\Ollama\ollama.exe"),
+            PathBuf::from("ollama.exe"),
+        ];
+        for exe in candidates {
+            if exe.exists() || exe == PathBuf::from("ollama.exe") {
+                let mut c = Command::new(&exe);
+                c.arg("serve");
+                spawn_detached_hidden(c);
+                return;
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut c = Command::new("ollama");
+        c.arg("serve");
+        spawn_detached_hidden(c);
+    }
+}
+
+fn try_launch_openclaw_gateway(paths: &NodaPaths) {
+    let node_bin = if cfg!(target_os = "windows") {
+        paths.runtime_dir.join("node").join("node.exe")
+    } else {
+        PathBuf::from("node")
+    };
+    let openclaw_entry = paths
+        .runtime_dir
+        .join("openclaw")
+        .join("node_modules")
+        .join("openclaw")
+        .join("openclaw.mjs");
+    if node_bin.exists() && openclaw_entry.exists() {
+        let mut c = Command::new(node_bin);
+        c.arg(openclaw_entry)
+            .arg("gateway")
+            .arg("--port")
+            .arg("18789");
+        spawn_detached_hidden(c);
+    }
+}
+
+#[tauri::command]
+async fn get_runtime_status(
+    #[allow(non_snake_case)] ollamaBaseUrl: Option<String>,
+) -> RuntimeStatus {
+    let base = ollamaBaseUrl.unwrap_or_else(|| "http://127.0.0.1:11434".into());
+    let ollama = OllamaClient::new(base).status().await;
+    let openclaw_gateway_reachable = check_openclaw_gateway_reachable().await;
+    let browser_executable = CdpBrowser::find_browser_executable()
+        .map(|p| p.to_string_lossy().to_string());
+    RuntimeStatus {
+        ollama,
+        openclaw_gateway_reachable,
+        browser_executable,
+    }
+}
+
+#[tauri::command]
+async fn start_local_services(
+    #[allow(non_snake_case)] ollamaBaseUrl: Option<String>,
+    state: State<'_, NodaHostState>,
+) -> Result<RuntimeStatus, String> {
+    let base = ollamaBaseUrl.unwrap_or_else(|| "http://127.0.0.1:11434".into());
+    let client = OllamaClient::new(&base);
+    if !client.status().await.reachable {
+        try_launch_local_ollama();
+    }
+    if !check_openclaw_gateway_reachable().await {
+        try_launch_openclaw_gateway(&state.paths);
+    }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    Ok(get_runtime_status(Some(base)).await)
+}
+
+#[tauri::command]
+async fn pull_ollama_model(
+    model: String,
+    #[allow(non_snake_case)] ollamaBaseUrl: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    let base = ollamaBaseUrl.unwrap_or_else(|| "http://127.0.0.1:11434".into());
+    let client = OllamaClient::new(&base);
+    client
+        .pull_model(&model, |progress| {
+            let _ = app.emit("noda://pull-progress", &progress);
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn execute_agent_prompt(
+    request: AgentRunRequest,
+    app: tauri::AppHandle,
+    state: State<'_, NodaHostState>,
+) -> Result<AgentRunResult, String> {
+    // Auto-start Ollama if installed locally and currently asleep
+    let client = OllamaClient::new(&request.ollama_base_url);
+    if !client.status().await.reachable {
+        try_launch_local_ollama();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+
+    let ctx = AgentRuntimeContext {
+        user_data_dir: state.paths.user_data_dir.clone(),
+        browser: state.browser.clone(),
+        guard: state.guard.clone(),
+        vault: state.vault.clone(),
+        control: state.agent_control.clone(),
+    };
+
+    let result = execute_agent_turn(&ctx, request, |trace| {
+        let _ = app.emit("noda://agent-trace", &trace);
+    })
+    .await;
+
+    Ok(result)
+}
+
+#[tauri::command]
+fn toggle_pause_active_run(state: State<'_, NodaHostState>) -> bool {
+    state.agent_control.toggle_pause()
+}
+
+#[tauri::command]
+fn rollback_file_snapshot(
+    #[allow(non_snake_case)] snapshotId: String,
+    state: State<'_, NodaHostState>,
+) -> Result<String, String> {
+    let store = ReplayStore::open(&state.paths.user_data_dir).map_err(|e| e.to_string())?;
+    store
+        .rollback_snapshot(&snapshotId)
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn run_hardware_benchmark() -> BenchmarkRecommendation {
     let spec = collect_hardware_spec();
@@ -70,14 +255,18 @@ fn evaluate_security_guard(command: String, state: State<'_, NodaHostState>) -> 
 }
 
 #[tauri::command]
-fn get_slot_snapshot(
+async fn get_slot_snapshot(
     profile: ResourceProfile,
     state: State<'_, NodaHostState>,
-) -> SlotStatusSnapshot {
+) -> Result<SlotStatusSnapshot, String> {
+    let running = OllamaClient::new("http://127.0.0.1:11434")
+        .status()
+        .await
+        .running_models;
     let mut mgr = state.slots.lock().expect("slots lock");
     mgr.set_profile(profile);
-    let tel = collect_live_telemetry(vec![]);
-    mgr.snapshot(&tel)
+    let tel = collect_live_telemetry(running);
+    Ok(mgr.snapshot(&tel))
 }
 
 #[tauri::command]
@@ -118,6 +307,7 @@ fn store_ephemeral_secret(
 
 #[tauri::command]
 fn trigger_kill_switch(app: tauri::AppHandle, state: State<'_, NodaHostState>) -> usize {
+    state.agent_control.request_abort();
     let wiped = state.vault.wipe_all();
     let _ = app.emit("noda://kill-switch", ());
     wiped
@@ -137,7 +327,7 @@ fn export_local_backup(state: State<'_, NodaHostState>) -> Result<BackupExportRe
 async fn check_noda_github_release() -> Result<GithubReleaseInfo, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
     let client = reqwest::Client::builder()
-        .user_agent("Noda-Desktop-Updater/0.1.0")
+        .user_agent("Noda-Desktop-Updater/0.2.0")
         .build()
         .map_err(|e| e.to_string())?;
     let resp = client
@@ -172,7 +362,7 @@ async fn check_openclaw_compat_online(
     candidate_version: String,
 ) -> Result<OpenClawUpdateCheck, String> {
     let client = reqwest::Client::builder()
-        .user_agent("Noda-Compat-Checker/0.1.0")
+        .user_agent("Noda-Compat-Checker/0.2.0")
         .build()
         .map_err(|e| e.to_string())?;
     let manifest: CompatManifest = client
@@ -223,16 +413,24 @@ pub fn run() {
         let _ = watchdog.mark_healthy_boot();
     }
 
+    // Proactively ensure OpenClaw Gateway is launched in background if installed
+    try_launch_openclaw_gateway(&paths);
+
+    let browser_profile = paths.user_data_dir.join("browser-profile");
+    let browser = CdpBrowser::new(browser_profile, 9222, false);
+
     let host_state = NodaHostState {
         paths,
         guard: SecurityGuard::new(),
-        vault: EphemeralVault::new(),
+        vault: Arc::new(EphemeralVault::new()),
         slots: Mutex::new(SmartSlotManager::new(
             ResourceProfile::Balanced,
             "qwen3.5:9b",
             "qwen3.5:4b",
         )),
         watchdog,
+        browser,
+        agent_control: RunControl::default(),
     };
 
     tauri::Builder::default()
@@ -244,6 +442,12 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            get_runtime_status,
+            start_local_services,
+            pull_ollama_model,
+            execute_agent_prompt,
+            toggle_pause_active_run,
+            rollback_file_snapshot,
             run_hardware_benchmark,
             evaluate_security_guard,
             get_slot_snapshot,

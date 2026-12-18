@@ -125,7 +125,7 @@ export const FloatingMiniHud: React.FC<FloatingMiniHudProps> = ({ standalone = f
             <MessageCircle className="w-3.5 h-3.5" />
           </button>
           <button
-            onClick={pauseOrResumeActiveRun}
+            onClick={() => void pauseOrResumeActiveRun()}
             className="p-1.5 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 transition"
             title={`Pause / Resume (${settings.pauseHotkey})`}
           >

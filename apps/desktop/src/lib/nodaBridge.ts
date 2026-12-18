@@ -1,9 +1,12 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   BenchmarkRecommendation,
   GuardDecision,
   PromptPlan,
   ResourceProfile,
   SlotStatusSnapshot,
+  TraceEntry,
 } from "@noda/shared-types";
 
 declare global {
@@ -12,6 +15,52 @@ declare global {
       invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
     };
   }
+}
+
+export interface OllamaStatus {
+  reachable: boolean;
+  base_url: string;
+  version?: string | null;
+  installed_models: string[];
+  running_models: string[];
+  error?: string | null;
+}
+
+export interface RuntimeStatus {
+  ollama: OllamaStatus;
+  openclaw_gateway_reachable: boolean;
+  browser_executable?: string | null;
+}
+
+export interface PullProgressEvent {
+  model: string;
+  status: string;
+  completed: number;
+  total: number;
+  percent: number;
+  done: boolean;
+}
+
+export interface AgentRunRequest {
+  chat_id: string;
+  prompt: string;
+  model: string;
+  ollama_base_url: string;
+  keep_alive: string;
+  memory_context: string;
+  dry_run: boolean;
+  max_steps: number;
+}
+
+export interface AgentRunResult {
+  ok: boolean;
+  reply: string;
+  model: string;
+  traces: TraceEntry[];
+  guard_blocked: boolean;
+  missing_model?: string | null;
+  ollama_offline: boolean;
+  aborted: boolean;
 }
 
 export function isTauriRuntime(): boolean {
@@ -24,12 +73,133 @@ async function invokeOrFallback<T>(
   fallback: () => T | Promise<T>,
 ): Promise<T> {
   if (isTauriRuntime()) {
-    return window.__TAURI_INTERNALS__!.invoke<T>(cmd, args);
+    return invoke<T>(cmd, args);
   }
   return fallback();
 }
 
 export const nodaBridge = {
+  async getRuntimeStatus(ollamaBaseUrl: string): Promise<RuntimeStatus> {
+    return invokeOrFallback(
+      "get_runtime_status",
+      { ollamaBaseUrl },
+      () => ({
+        ollama: {
+          reachable: false,
+          base_url: ollamaBaseUrl,
+          version: null,
+          installed_models: [],
+          running_models: [],
+          error: "Browser preview mode (run inside Noda Windows Desktop app for live Ollama & Edge/Chrome CDP control).",
+        },
+        openclaw_gateway_reachable: false,
+        browser_executable: null,
+      }),
+    );
+  },
+
+  async startLocalServices(ollamaBaseUrl: string): Promise<RuntimeStatus> {
+    return invokeOrFallback("start_local_services", { ollamaBaseUrl }, () =>
+      nodaBridge.getRuntimeStatus(ollamaBaseUrl),
+    );
+  },
+
+  async pullOllamaModel(model: string, ollamaBaseUrl: string): Promise<void> {
+    await invokeOrFallback("pull_ollama_model", { model, ollamaBaseUrl }, () => {
+      throw new Error("Model pulling requires running inside the Noda Desktop app with Ollama installed.");
+    });
+  },
+
+  async executeAgentPrompt(request: AgentRunRequest): Promise<AgentRunResult> {
+    return invokeOrFallback("execute_agent_prompt", { request }, async () => {
+      // Non-Tauri browser preview / Vitest fallback: still enforce real Security Guard & Dry-Run honestly,
+      // and NEVER fake executing real browser/PC actions when outside the desktop runtime!
+      const guard = await nodaBridge.evaluateSecurityGuard(request.prompt);
+      if (guard.decision === "block") {
+        return {
+          ok: false,
+          reply: `### Blocked by Noda Hard Security Guard\n\n${guard.reason}`,
+          model: request.model,
+          traces: [
+            {
+              id: `tr-${Date.now()}`,
+              chat_id: request.chat_id,
+              turn_id: `turn-${Date.now()}`,
+              goal: request.prompt,
+              chosen_step: "Host Security Guard Pre-Flight",
+              tool_name: "noda_security_guard",
+              command_or_args: request.prompt,
+              result_summary: guard.reason ?? "Blocked by Hard Security Guard",
+              status: "blocked",
+              created_at: new Date().toISOString(),
+            },
+          ],
+          guard_blocked: true,
+          missing_model: null,
+          ollama_offline: false,
+          aborted: false,
+        };
+      }
+
+      if (request.dry_run) {
+        const plan = await nodaBridge.buildPromptPlan(request.prompt, 38, true);
+        return {
+          ok: true,
+          reply: `### Dry-Run Skill Preview (Zero PC Actions Executed)\n\n${plan.steps
+            .map((s) => `${s.step}. **${s.tool}** — ${s.goal}`)
+            .join("\n")}`,
+          model: request.model,
+          traces: plan.steps.map((s, idx) => ({
+            id: `tr-${Date.now()}-${idx}`,
+            chat_id: request.chat_id,
+            turn_id: `turn-${Date.now()}`,
+            goal: request.prompt,
+            chosen_step: `Step ${s.step}: ${s.goal}`,
+            tool_name: s.tool,
+            command_or_args: `[DRY-RUN] ${s.tool}("${s.goal}")`,
+            result_summary: "Previewed safely without executing OS actions.",
+            status: "ok" as const,
+            created_at: new Date().toISOString(),
+          })),
+          guard_blocked: false,
+          missing_model: null,
+          ollama_offline: false,
+          aborted: false,
+        };
+      }
+
+      return {
+        ok: false,
+        reply:
+          "### Desktop Runtime Required\n\nNoda is running in web preview mode without its native Rust host. Launch the installed **Noda** desktop app on Windows to execute live Ollama tool-calling and Edge/Chrome browser automation.",
+        model: request.model,
+        traces: [],
+        guard_blocked: false,
+        missing_model: null,
+        ollama_offline: true,
+        aborted: false,
+      };
+    });
+  },
+
+  async subscribeAgentTrace(cb: (trace: TraceEntry) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<TraceEntry>("noda://agent-trace", (ev) => cb(ev.payload));
+  },
+
+  async subscribePullProgress(cb: (progress: PullProgressEvent) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<PullProgressEvent>("noda://pull-progress", (ev) => cb(ev.payload));
+  },
+
+  async togglePauseActiveRun(): Promise<boolean> {
+    return invokeOrFallback("toggle_pause_active_run", {}, () => true);
+  },
+
+  async rollbackFileSnapshot(snapshotId: string): Promise<string> {
+    return invokeOrFallback("rollback_file_snapshot", { snapshotId }, () => snapshotId);
+  },
+
   async runHardwareBenchmark(): Promise<BenchmarkRecommendation> {
     return invokeOrFallback(
       "run_hardware_benchmark",
@@ -59,31 +229,31 @@ export const nodaBridge = {
           tag: "qwen3.5:4b",
           display_name: "Qwen 3.5 4B (Compact)",
           quantization: "Q4_K_M",
-          estimated_vram_mb: 3100,
-          estimated_ram_mb: 4200,
+          estimated_vram_mb: 3400,
+          estimated_ram_mb: 4400,
           min_vram_mb: 5120,
-          fallback_tag: "qwen3.5:3b",
+          fallback_tag: "qwen3.5:2b",
           summary: "Compact fallback model for simultaneous heavy 3D/gaming workloads.",
         },
         alternatives: [
           {
-            tag: "qwen3.5:3b",
-            display_name: "Qwen 3.5 3B (Ultra-Light)",
+            tag: "qwen3.5:2b",
+            display_name: "Qwen 3.5 2B (Ultra-Light)",
             quantization: "Q4_K_M",
             estimated_vram_mb: 2300,
             estimated_ram_mb: 3200,
             min_vram_mb: 0,
-            fallback_tag: "qwen3.5:3b",
+            fallback_tag: "qwen3.5:2b",
             summary: "Ultra-light footprint for 4 GB VRAM GPUs or CPU-only laptops.",
           },
           {
             tag: "qwen3.5:4b",
             display_name: "Qwen 3.5 4B (Compact)",
             quantization: "Q4_K_M",
-            estimated_vram_mb: 3100,
-            estimated_ram_mb: 4200,
+            estimated_vram_mb: 3400,
+            estimated_ram_mb: 4400,
             min_vram_mb: 5120,
-            fallback_tag: "qwen3.5:3b",
+            fallback_tag: "qwen3.5:2b",
             summary: "Strong tool calling for 6 GB VRAM GPUs while keeping Chrome smooth.",
           },
           {
@@ -97,8 +267,8 @@ export const nodaBridge = {
             summary: "Balanced sweet spot for 8 GB–12 GB VRAM / 16 GB+ RAM PCs.",
           },
           {
-            tag: "qwen3.5:14b",
-            display_name: "Qwen 3.5 14B (High Precision)",
+            tag: "qwen3:14b",
+            display_name: "Qwen 3 14B (High Precision)",
             quantization: "Q4_K_M",
             estimated_vram_mb: 9600,
             estimated_ram_mb: 12000,
@@ -113,7 +283,7 @@ export const nodaBridge = {
             estimated_vram_mb: 17500,
             estimated_ram_mb: 20000,
             min_vram_mb: 22528,
-            fallback_tag: "qwen3.5:14b",
+            fallback_tag: "qwen3:14b",
             summary: "Workstation flagship for 24 GB+ VRAM / 32 GB+ RAM systems.",
           },
         ],
@@ -145,14 +315,14 @@ export const nodaBridge = {
         .filter((s) => s.length > 2);
       const steps = (rawSteps.length ? rawSteps : [cleaned || prompt]).map((goal, idx) => {
         const lower = goal.toLowerCase();
-        const tool = lower.includes("mcp")
-          ? "mcp"
-          : lower.includes("open ") || lower.includes("paste") || lower.includes("antigravity") || lower.includes("blender") || lower.includes("roblox")
-            ? "desktop_uia"
-            : lower.includes("telegram")
-              ? "telegram"
-              : lower.includes("browser") || lower.includes("http") || lower.includes("github")
-                ? "browser"
+        const tool = lower.includes("youtube") || lower.includes("browser") || lower.includes("http") || lower.includes("website") || lower.includes("github")
+          ? "browser"
+          : lower.includes("mcp")
+            ? "mcp"
+            : lower.includes("open ") || lower.includes("paste") || lower.includes("antigravity") || lower.includes("blender") || lower.includes("roblox")
+              ? "desktop_uia"
+              : lower.includes("telegram")
+                ? "telegram"
                 : lower.includes("run ") || lower.includes("build") || lower.includes("powershell")
                   ? "shell"
                   : lower.includes("file") || lower.includes("edit") || lower.includes("patch")
@@ -263,7 +433,7 @@ export const nodaBridge = {
       json: JSON.stringify(
         {
           exported_at: new Date().toISOString(),
-          noda_version: "0.1.0",
+          noda_version: "0.2.0",
           excludes_secrets: true,
           note: "Exported from %APPDATA%\\Noda with all ephemeral secrets & tokens excluded.",
         },

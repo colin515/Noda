@@ -224,7 +224,7 @@ export const SettingsView: React.FC = () => {
             <button
               onClick={() =>
                 setCompatNotice(
-                  "Checked GitHub Releases (colin515/Noda): Noda v0.1.0 is up to date. %APPDATA%\\Noda is preserved across updates.",
+                  `Checked GitHub Releases (colin515/Noda): Noda v${settings.nodaVersion} is up to date. %APPDATA%\\Noda is preserved across updates.`,
                 )
               }
               className="px-3 py-1.5 rounded-xl bg-[var(--noda-surface)] hover:bg-[var(--noda-surface-hover)] text-xs"
