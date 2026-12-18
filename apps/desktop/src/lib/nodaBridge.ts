@@ -1,8 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AskUserRequest,
   BenchmarkRecommendation,
+  CursorOverlayState,
+  ExecutionPlanStep,
   GuardDecision,
+  HudStateSnapshot,
   PromptPlan,
   ResourceProfile,
   SlotStatusSnapshot,
@@ -51,6 +55,16 @@ export interface AgentRunRequest {
   memory_context: string;
   dry_run: boolean;
   max_steps: number;
+  step_isolation: boolean;
+  ignore_user_mouse: boolean;
+  max_plan_steps: number;
+}
+
+export interface AgentRunOptions {
+  pauseHotkey?: string;
+  showVirtualPointer?: boolean;
+  showBorderGlow?: boolean;
+  notifyOnComplete?: boolean;
 }
 
 export interface AgentRunResult {
@@ -62,6 +76,47 @@ export interface AgentRunResult {
   missing_model?: string | null;
   ollama_offline: boolean;
   aborted: boolean;
+}
+
+export interface TelegramPublicStatus {
+  connected: boolean;
+  bot_username: string;
+  owner_user_id: string;
+  setup_mode: string;
+  poller_running: boolean;
+  last_error?: string | null;
+}
+
+export interface TelegramAutoStartResult {
+  opened: boolean;
+  already_logged_in: boolean;
+  detected_owner_user_id?: string | null;
+  suggested_bot_username: string;
+  message: string;
+}
+
+export interface TelegramAutoCompleteResult {
+  ok: boolean;
+  needs_login: boolean;
+  needs_owner_start: boolean;
+  bot_username?: string | null;
+  bot_link?: string | null;
+  owner_user_id?: string | null;
+  message: string;
+}
+
+export interface GithubReleaseInfo {
+  current_version: string;
+  latest_tag: string;
+  update_available: boolean;
+  download_url: string;
+  release_url: string;
+}
+
+export interface OpenClawUpdateCheck {
+  update_allowed: boolean;
+  reason: string;
+  recommended_version?: string;
 }
 
 export function isTauriRuntime(): boolean {
@@ -91,7 +146,8 @@ export const nodaBridge = {
           version: null,
           installed_models: [],
           running_models: [],
-          error: "Browser preview mode (run inside Noda Windows Desktop app for live Ollama & Edge/Chrome CDP control).",
+          error:
+            "Browser preview mode (run inside Noda Windows Desktop app for live Ollama & Chrome CDP control).",
         },
         openclaw_gateway_reachable: false,
         browser_executable: null,
@@ -111,81 +167,234 @@ export const nodaBridge = {
     });
   },
 
-  async executeAgentPrompt(request: AgentRunRequest): Promise<AgentRunResult> {
-    return invokeOrFallback("execute_agent_prompt", { request }, async () => {
-      // Non-Tauri browser preview / Vitest fallback: still enforce real Security Guard & Dry-Run honestly,
-      // and NEVER fake executing real browser/PC actions when outside the desktop runtime!
-      const guard = await nodaBridge.evaluateSecurityGuard(request.prompt);
-      if (guard.decision === "block") {
-        return {
-          ok: false,
-          reply: `### Blocked by Noda Hard Security Guard\n\n${guard.reason}`,
-          model: request.model,
-          traces: [
-            {
-              id: `tr-${Date.now()}`,
+  async executeAgentPrompt(
+    request: AgentRunRequest,
+    opts?: AgentRunOptions,
+  ): Promise<AgentRunResult> {
+    return invokeOrFallback(
+      "execute_agent_prompt",
+      {
+        request,
+        pauseHotkey: opts?.pauseHotkey ?? "Escape",
+        showVirtualPointer: opts?.showVirtualPointer ?? true,
+        showBorderGlow: opts?.showBorderGlow ?? true,
+        notifyOnComplete: opts?.notifyOnComplete ?? true,
+      },
+      async () => {
+        const guard = await nodaBridge.evaluateSecurityGuard(request.prompt);
+        if (guard.decision === "block") {
+          return {
+            ok: false,
+            reply: `### Blocked by Noda Hard Security Guard\n\n${guard.reason}`,
+            model: request.model,
+            traces: [
+              {
+                id: `tr-${Date.now()}`,
+                chat_id: request.chat_id,
+                turn_id: `turn-${Date.now()}`,
+                goal: request.prompt,
+                chosen_step: "Host Security Guard Pre-Flight",
+                tool_name: "noda_security_guard",
+                command_or_args: request.prompt,
+                result_summary: guard.reason ?? "Blocked by Hard Security Guard",
+                status: "blocked",
+                created_at: new Date().toISOString(),
+              },
+            ],
+            guard_blocked: true,
+            missing_model: null,
+            ollama_offline: false,
+            aborted: false,
+          };
+        }
+
+        if (request.dry_run) {
+          const plan = await nodaBridge.buildPromptPlan(request.prompt, 38, true);
+          return {
+            ok: true,
+            reply: `### Dry-Run Skill Preview (Zero PC Actions Executed)\n\n${plan.steps
+              .map((s) => `${s.step}. **${s.tool}** — ${s.goal}`)
+              .join("\n")}`,
+            model: request.model,
+            traces: plan.steps.map((s, idx) => ({
+              id: `tr-${Date.now()}-${idx}`,
               chat_id: request.chat_id,
               turn_id: `turn-${Date.now()}`,
               goal: request.prompt,
-              chosen_step: "Host Security Guard Pre-Flight",
-              tool_name: "noda_security_guard",
-              command_or_args: request.prompt,
-              result_summary: guard.reason ?? "Blocked by Hard Security Guard",
-              status: "blocked",
+              chosen_step: `Step ${s.step}: ${s.goal}`,
+              tool_name: s.tool,
+              command_or_args: `[DRY-RUN] ${s.tool}("${s.goal}")`,
+              result_summary: "Previewed safely without executing OS actions.",
+              status: "ok" as const,
               created_at: new Date().toISOString(),
-            },
-          ],
-          guard_blocked: true,
-          missing_model: null,
-          ollama_offline: false,
-          aborted: false,
-        };
-      }
+            })),
+            guard_blocked: false,
+            missing_model: null,
+            ollama_offline: false,
+            aborted: false,
+          };
+        }
 
-      if (request.dry_run) {
-        const plan = await nodaBridge.buildPromptPlan(request.prompt, 38, true);
         return {
-          ok: true,
-          reply: `### Dry-Run Skill Preview (Zero PC Actions Executed)\n\n${plan.steps
-            .map((s) => `${s.step}. **${s.tool}** — ${s.goal}`)
-            .join("\n")}`,
+          ok: false,
+          reply:
+            "### Desktop Runtime Required\n\nNoda is running in web preview mode without its native Rust host. Launch the installed **Noda** desktop app on Windows to execute live Ollama tool-calling and Chrome browser automation.",
           model: request.model,
-          traces: plan.steps.map((s, idx) => ({
-            id: `tr-${Date.now()}-${idx}`,
-            chat_id: request.chat_id,
-            turn_id: `turn-${Date.now()}`,
-            goal: request.prompt,
-            chosen_step: `Step ${s.step}: ${s.goal}`,
-            tool_name: s.tool,
-            command_or_args: `[DRY-RUN] ${s.tool}("${s.goal}")`,
-            result_summary: "Previewed safely without executing OS actions.",
-            status: "ok" as const,
-            created_at: new Date().toISOString(),
-          })),
+          traces: [],
           guard_blocked: false,
           missing_model: null,
-          ollama_offline: false,
+          ollama_offline: true,
           aborted: false,
         };
-      }
-
-      return {
-        ok: false,
-        reply:
-          "### Desktop Runtime Required\n\nNoda is running in web preview mode without its native Rust host. Launch the installed **Noda** desktop app on Windows to execute live Ollama tool-calling and Edge/Chrome browser automation.",
-        model: request.model,
-        traces: [],
-        guard_blocked: false,
-        missing_model: null,
-        ollama_offline: true,
-        aborted: false,
-      };
-    });
+      },
+    );
   },
 
+  async sendAgentSteering(message: string): Promise<void> {
+    await invokeOrFallback("send_agent_steering", { message }, () => undefined);
+  },
+
+  async answerAgentQuestion(requestId: string, answer: string): Promise<boolean> {
+    return invokeOrFallback("answer_agent_question", { requestId, answer }, () => true);
+  },
+
+  async getHudState(): Promise<HudStateSnapshot> {
+    return invokeOrFallback("get_hud_state", {}, () => ({
+      status: "idle",
+      goal: "",
+      current_step_label: "",
+      current_step_index: 0,
+      total_steps: 0,
+      plan_steps: [],
+      recent_actions: [],
+      mini_chat: [],
+      pending_question: null,
+      completion_summary: null,
+      ignore_user_mouse: true,
+      pause_hotkey: "Escape",
+    }));
+  },
+
+  async focusMainWindow(): Promise<void> {
+    await invokeOrFallback("focus_main_window", {}, () => undefined);
+  },
+
+  async saveAppSettings(settingsJson: string): Promise<void> {
+    if (isTauriRuntime()) {
+      await invoke("save_app_settings", { settingsJson });
+    } else if (typeof localStorage !== "undefined") {
+      localStorage.setItem("noda_settings_v4", settingsJson);
+    }
+  },
+
+  async loadAppSettings(): Promise<string | null> {
+    if (isTauriRuntime()) {
+      return invoke<string | null>("load_app_settings", {});
+    }
+    if (typeof localStorage !== "undefined") {
+      return localStorage.getItem("noda_settings_v4");
+    }
+    return null;
+  },
+
+  // --- REAL TELEGRAM CONNECTOR API ---
+  async telegramGetStatus(): Promise<TelegramPublicStatus> {
+    return invokeOrFallback("telegram_get_status", {}, () => ({
+      connected: false,
+      bot_username: "",
+      owner_user_id: "",
+      setup_mode: "automated",
+      poller_running: false,
+      last_error: null,
+    }));
+  },
+
+  async telegramStartAutoConnect(botUsername: string): Promise<TelegramAutoStartResult> {
+    return invokeOrFallback("telegram_start_auto_connect", { botUsername }, () => ({
+      opened: false,
+      already_logged_in: false,
+      detected_owner_user_id: null,
+      suggested_bot_username: botUsername || "noda_pc_bot",
+      message: "Automated @BotFather Chrome launch requires the Noda Windows desktop app.",
+    }));
+  },
+
+  async telegramCompleteAutoConnect(
+    botName: string,
+    botUsername: string,
+    ownerUserId?: string,
+  ): Promise<TelegramAutoCompleteResult> {
+    return invokeOrFallback(
+      "telegram_complete_auto_connect",
+      { botName, botUsername, ownerUserId: ownerUserId?.trim() || null },
+      () => ({
+        ok: false,
+        needs_login: false,
+        needs_owner_start: false,
+        message: "Automated @BotFather creation requires the Noda Windows desktop app.",
+      }),
+    );
+  },
+
+  async telegramConnectManual(
+    botToken: string,
+    ownerUserId?: string,
+  ): Promise<TelegramPublicStatus> {
+    return invokeOrFallback(
+      "telegram_connect_manual",
+      { botToken, ownerUserId: ownerUserId?.trim() || null },
+      () => {
+        throw new Error("Telegram connection requires running inside the Noda Desktop app.");
+      },
+    );
+  },
+
+  async telegramTestMessage(): Promise<string> {
+    return invokeOrFallback("telegram_test_message", {}, () => "Test requires desktop app.");
+  },
+
+  async telegramDisconnect(): Promise<void> {
+    await invokeOrFallback("telegram_disconnect", {}, () => undefined);
+  },
+
+  // --- EVENT SUBSCRIPTIONS ---
   async subscribeAgentTrace(cb: (trace: TraceEntry) => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return listen<TraceEntry>("noda://agent-trace", (ev) => cb(ev.payload));
+  },
+
+  async subscribePlanUpdate(cb: (steps: ExecutionPlanStep[]) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<ExecutionPlanStep[]>("noda://plan-update", (ev) => cb(ev.payload));
+  },
+
+  async subscribeAskUser(cb: (req: AskUserRequest) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<AskUserRequest>("noda://ask-user", (ev) => cb(ev.payload));
+  },
+
+  async subscribeAskUserResolved(
+    cb: (data: { request_id: string; answer: string }) => void,
+  ): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<{ request_id: string; answer: string }>("noda://ask-user-resolved", (ev) =>
+      cb(ev.payload),
+    );
+  },
+
+  async subscribeCursorUpdate(cb: (state: CursorOverlayState) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<CursorOverlayState>("noda://cursor-update", (ev) => cb(ev.payload));
+  },
+
+  async subscribeHudState(cb: (state: HudStateSnapshot) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<HudStateSnapshot>("noda://hud-state", (ev) => cb(ev.payload));
+  },
+
+  async subscribePauseToggled(cb: (paused: boolean) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<boolean>("noda://pause-toggled", (ev) => cb(ev.payload));
   },
 
   async subscribePullProgress(cb: (progress: PullProgressEvent) => void): Promise<UnlistenFn> {
@@ -316,19 +525,28 @@ export const nodaBridge = {
         .filter((s) => s.length > 2);
       const steps = (rawSteps.length ? rawSteps : [cleaned || prompt]).map((goal, idx) => {
         const lower = goal.toLowerCase();
-        const tool = lower.includes("youtube") || lower.includes("browser") || lower.includes("http") || lower.includes("website") || lower.includes("github")
-          ? "browser"
-          : lower.includes("mcp")
-            ? "mcp"
-            : lower.includes("open ") || lower.includes("paste") || lower.includes("antigravity") || lower.includes("blender") || lower.includes("roblox")
-              ? "desktop_uia"
-              : lower.includes("telegram")
-                ? "telegram"
-                : lower.includes("run ") || lower.includes("build") || lower.includes("powershell")
-                  ? "shell"
-                  : lower.includes("file") || lower.includes("edit") || lower.includes("patch")
-                    ? "apply_patch"
-                    : "reasoning";
+        const tool =
+          lower.includes("youtube") ||
+          lower.includes("browser") ||
+          lower.includes("http") ||
+          lower.includes("website") ||
+          lower.includes("github")
+            ? "browser"
+            : lower.includes("mcp")
+              ? "mcp"
+              : lower.includes("open ") ||
+                  lower.includes("paste") ||
+                  lower.includes("antigravity") ||
+                  lower.includes("blender") ||
+                  lower.includes("roblox")
+                ? "desktop_uia"
+                : lower.includes("telegram")
+                  ? "telegram"
+                  : lower.includes("run ") || lower.includes("build") || lower.includes("powershell")
+                    ? "shell"
+                    : lower.includes("file") || lower.includes("edit") || lower.includes("patch")
+                      ? "apply_patch"
+                      : "reasoning";
         return { step: idx + 1, goal, tool, estimated_tokens: 150 };
       });
       const estInput = Math.max(16, Math.ceil(cleaned.length / 4));
@@ -434,7 +652,7 @@ export const nodaBridge = {
       json: JSON.stringify(
         {
           exported_at: new Date().toISOString(),
-          noda_version: "0.2.0",
+          noda_version: "0.4.0",
           excludes_secrets: true,
           note: "Exported from %APPDATA%\\Noda with all ephemeral secrets & tokens excluded.",
         },
@@ -442,5 +660,30 @@ export const nodaBridge = {
         2,
       ),
     }));
+  },
+
+  async checkNodaGithubRelease(currentVersion: string): Promise<GithubReleaseInfo> {
+    return invokeOrFallback("check_noda_github_release", {}, () => ({
+      current_version: currentVersion,
+      latest_tag: `v${currentVersion}`,
+      update_available: false,
+      download_url: "https://github.com/colin515/Noda/releases/latest",
+      release_url: "https://github.com/colin515/Noda/releases/latest",
+    }));
+  },
+
+  async checkOpenClawCompatOnline(
+    currentVersion: string,
+    candidateVersion: string,
+  ): Promise<OpenClawUpdateCheck> {
+    return invokeOrFallback(
+      "check_openclaw_compat_online",
+      { currentVersion, candidateVersion },
+      () => ({
+        update_allowed: true,
+        reason: `OpenClaw ${candidateVersion} matches compat.json verified range.`,
+        recommended_version: currentVersion,
+      }),
+    );
   },
 };

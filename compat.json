@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "nodaVersion": "0.3.0",
+  "nodaVersion": "0.4.0",
   "minSupportedOpenClawVersion": "2026.12.14",
   "maxSupportedOpenClawVersion": "2026.12.99",
   "recommendedOpenClawVersion": "2026.12.15",
   "requiredNodeRange": ">=24.16.0 <25 || >=26.1.0",
-  "releaseNotes": "Noda v0.3.0: Windows App Discovery & Launch (Roblox Studio, Discord, Start Menu), full Windows Desktop UIA + Vision + Click/Type/Hotkey tools, conversation history persistence, Anti-Give-Up narration recovery loop, Google Chrome default browser priority, and automatic German/English Shadow-DOM & iframe cookie banner acceptance.",
+  "releaseNotes": "Noda v0.4.0: Dedicated Virtual Agent Mouse Pointer with Ignore-My-Mouse mode & cursor save/restore, green ChatGPT-style screen border glow, always-on-top bottom-right Mini-HUD with live step checklist & mid-task redirect, interactive ask_user clarifications, step-isolated long-task planner, real Telegram @BotFather CDP auto-connect & live poller, Windows completion notifications, and fixed single-instance re-open/system tray lifecycle.",
   "breakingChanges": []
 }

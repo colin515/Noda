@@ -314,6 +314,55 @@ impl OllamaClient {
         }
         Ok(parsed)
     }
+
+    /// Execute one native Ollama `/api/chat` turn returning structured JSON (`format: "json"`).
+    pub async fn chat_json(
+        &self,
+        model: &str,
+        messages: &[OllamaChatMessage],
+        keep_alive: &str,
+    ) -> anyhow::Result<Value> {
+        let body = json!({
+            "model": model,
+            "messages": messages,
+            "format": "json",
+            "stream": false,
+            "think": false,
+            "keep_alive": keep_alive,
+            "options": {
+                "temperature": 0.1,
+                "num_ctx": 8192
+            }
+        });
+
+        let resp = self
+            .http
+            .post(format!("{}/api/chat", self.base_url))
+            .json(&body)
+            .send()
+            .await?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_text = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Ollama /api/chat (json) failed (HTTP {}): {}", status, err_text);
+        }
+
+        let parsed: OllamaChatResponse = resp.json().await?;
+        let raw = parsed.message.content.trim();
+        let cleaned = raw
+            .strip_prefix("```json")
+            .or_else(|| raw.strip_prefix("```"))
+            .map(|s| s.trim_start())
+            .unwrap_or(raw);
+        let cleaned = cleaned
+            .strip_suffix("```")
+            .map(|s| s.trim_end())
+            .unwrap_or(cleaned)
+            .trim();
+        let val: Value = serde_json::from_str(cleaned)?;
+        Ok(val)
+    }
 }
 
 /// Fallback parser when a compact local model emits `<tool_call>{...}</tool_call>` or bare JSON tool call text.

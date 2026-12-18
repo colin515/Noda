@@ -171,6 +171,49 @@ export interface CompatManifest {
   breakingChanges: string[];
 }
 
+export interface ExecutionPlanStep {
+  index: number;
+  title: string;
+  goal: string;
+  done_criteria: string;
+  status: "pending" | "in_progress" | "done" | "skipped" | "failed";
+  summary?: string;
+}
+
+export interface AskUserRequest {
+  request_id: string;
+  question: string;
+  options: string[];
+  context?: string;
+}
+
+export interface HudStateSnapshot {
+  status: "idle" | "running" | "paused" | "waiting_user" | "completed";
+  goal: string;
+  current_step_label: string;
+  current_step_index: number;
+  total_steps: number;
+  plan_steps: ExecutionPlanStep[];
+  recent_actions: Array<{ tool: string; summary: string; status: string }>;
+  mini_chat: Array<{ role: "user" | "agent"; text: string }>;
+  pending_question: AskUserRequest | null;
+  completion_summary?: string | null;
+  ignore_user_mouse: boolean;
+  pause_hotkey: string;
+}
+
+export interface CursorOverlayState {
+  visible: boolean;
+  controlling: boolean;
+  status: "idle" | "running" | "paused" | "waiting_user";
+  x: number;
+  y: number;
+  clicking: boolean;
+  action_label: string;
+  ignore_user_mouse: boolean;
+  pause_hotkey: string;
+}
+
 export interface NodaSettings {
   theme: "dark" | "light";
   activeModel: string;
@@ -179,6 +222,11 @@ export interface NodaSettings {
   alwaysRunImmediately: boolean;
   pauseHotkey: string;
   pauseHotkeyDisableIn3dApps: boolean;
+  agentVirtualPointerEnabled: boolean;
+  ignoreUserMouseWhileWorking: boolean;
+  screenBorderGlowEnabled: boolean;
+  taskCompleteNotificationEnabled: boolean;
+  stepIsolatedLongTasks: boolean;
   memoryTokenBudget: number;
   ollamaBaseUrl: string;
   openClawGatewayUrl: string;
@@ -188,3 +236,4 @@ export interface NodaSettings {
   safeModeActive: boolean;
   telegram: TelegramConfig;
 }
+

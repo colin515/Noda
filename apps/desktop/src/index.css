@@ -46,3 +46,64 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(155, 155, 155, 0.45);
 }
+
+/* True alpha transparency for Tauri Mini-HUD & Virtual Cursor WebView2 overlays */
+html.overlay-window,
+html.overlay-window body,
+html.overlay-window #root {
+  background: transparent !important;
+  background-color: transparent !important;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+@keyframes nodaBorderPulse {
+  0%, 100% {
+    opacity: 0.88;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes nodaClickRipple {
+  0% {
+    transform: scale(0.4);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(2.2);
+    opacity: 0;
+  }
+}
+
+.noda-border-glow-running {
+  box-shadow:
+    inset 0 0 0 3px rgba(52, 211, 153, 0.92),
+    inset 0 0 46px 10px rgba(16, 185, 129, 0.48),
+    inset 0 0 110px 6px rgba(16, 185, 129, 0.22);
+  animation: nodaBorderPulse 2.4s ease-in-out infinite;
+}
+
+.noda-border-glow-paused {
+  box-shadow:
+    inset 0 0 0 3px rgba(251, 191, 36, 0.9),
+    inset 0 0 42px 8px rgba(245, 158, 11, 0.38),
+    inset 0 0 96px 4px rgba(245, 158, 11, 0.16);
+}
+
+.noda-border-glow-waiting {
+  box-shadow:
+    inset 0 0 0 3px rgba(56, 189, 248, 0.92),
+    inset 0 0 46px 10px rgba(14, 165, 233, 0.42),
+    inset 0 0 104px 5px rgba(14, 165, 233, 0.18);
+  animation: nodaBorderPulse 2s ease-in-out infinite;
+}
+
+.noda-click-ripple {
+  animation: nodaClickRipple 550ms ease-out forwards;
+}
+

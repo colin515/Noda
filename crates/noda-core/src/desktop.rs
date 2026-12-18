@@ -482,41 +482,171 @@ pub fn capture_desktop_screenshot() -> anyhow::Result<DesktopScreenshotResult> {
     })
 }
 
-/// Click at absolute screen coordinates `(x, y)` on Windows.
+/// Escape special characters for Windows Toast XML templates.
+pub fn escape_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Read the current physical mouse cursor `(x, y)` coordinates on Windows.
 #[cfg(target_os = "windows")]
-pub fn desktop_click(x: i32, y: i32, right_click: bool, double_click: bool) -> anyhow::Result<Value> {
+pub fn get_cursor_position() -> anyhow::Result<(i32, i32)> {
+    let script = r#"
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential)]
+public struct NodaPoint { public int X; public int Y; }
+public class NodaCursorPos {
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out NodaPoint lpPoint);
+}
+"@
+$pt = New-Object NodaPoint
+[NodaCursorPos]::GetCursorPos([ref]$pt) | Out-Null
+[PSCustomObject]@{ x = $pt.X; y = $pt.Y } | ConvertTo-Json -Compress
+"#;
+    let out = run_powershell(script)?;
+    let v: Value = serde_json::from_str(&out)?;
+    let x = v.get("x").and_then(|n| n.as_i64()).unwrap_or(0) as i32;
+    let y = v.get("y").and_then(|n| n.as_i64()).unwrap_or(0) as i32;
+    Ok((x, y))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_cursor_position() -> anyhow::Result<(i32, i32)> {
+    Ok((0, 0))
+}
+
+/// Fire a native Windows Toast notification (with WinForms balloon tip + chime fallback) non-blockingly.
+#[cfg(target_os = "windows")]
+pub fn send_windows_notification(title: &str, body: &str) -> anyhow::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let xml_title = escape_xml(&title.chars().take(120).collect::<String>());
+    let xml_body = escape_xml(&body.chars().take(240).collect::<String>());
+    let plain_title_json = serde_json::to_string(&title.chars().take(120).collect::<String>())?;
+    let plain_body_json = serde_json::to_string(&body.chars().take(240).collect::<String>())?;
+
+    let script = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+try {{
+    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+    [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+    $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+    $xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text>{xml_title}</text><text>{xml_body}</text></binding></visual><audio src="ms-winsoundevent:Notification.Default"/></toast>')
+    $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+    $appId = '{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\WindowsPowerShell\v1.0\powershell.exe'
+    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)
+}} catch {{
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Media.SystemSounds]::Asterisk.Play()
+    $ni = New-Object System.Windows.Forms.NotifyIcon
+    $ni.Icon = [System.Drawing.SystemIcons]::Information
+    $ni.Visible = $true
+    $ni.ShowBalloonTip(5000, {plain_title_json}, {plain_body_json}, [System.Windows.Forms.ToolTipIcon]::Info)
+    Start-Sleep -Milliseconds 5500
+    $ni.Dispose()
+}}
+"#
+    );
+
+    let _ = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn send_windows_notification(_title: &str, _body: &str) -> anyhow::Result<()> {
+    Ok(())
+}
+
+/// Click at absolute screen coordinates `(x, y)` on Windows.
+/// When `restore_user_cursor` is true, captures the user's current physical mouse position beforehand
+/// and restores it immediately after clicking so Noda's virtual agent pointer avoids cursor tug-of-war.
+#[cfg(target_os = "windows")]
+pub fn desktop_click(
+    x: i32,
+    y: i32,
+    right_click: bool,
+    double_click: bool,
+    restore_user_cursor: bool,
+) -> anyhow::Result<Value> {
     let down_flag = if right_click { "0x0008" } else { "0x0002" };
     let up_flag = if right_click { "0x0010" } else { "0x0004" };
     let clicks = if double_click { 2 } else { 1 };
+    let restore_flag = if restore_user_cursor { "$true" } else { "$false" };
     let script = format!(
         r#"
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential)]
+public struct NodaPt {{ public int X; public int Y; }}
 public class NodaMouse {{
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out NodaPt lpPoint);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
 }}
 "@
+$orig = New-Object NodaPt
+$haveOrig = [NodaMouse]::GetCursorPos([ref]$orig)
 [NodaMouse]::SetCursorPos({x}, {y}) | Out-Null
-Start-Sleep -Milliseconds 60
+Start-Sleep -Milliseconds 30
 for ($i = 0; $i -lt {clicks}; $i++) {{
     [NodaMouse]::mouse_event({down_flag}, 0, 0, 0, [UIntPtr]::Zero)
-    Start-Sleep -Milliseconds 40
+    Start-Sleep -Milliseconds 25
     [NodaMouse]::mouse_event({up_flag}, 0, 0, 0, [UIntPtr]::Zero)
-    if ($i -eq 0 -and {clicks} -eq 2) {{ Start-Sleep -Milliseconds 80 }}
+    if ($i -eq 0 -and {clicks} -eq 2) {{ Start-Sleep -Milliseconds 60 }}
 }}
-Start-Sleep -Milliseconds 300
-[PSCustomObject]@{{ clicked = $true; x = {x}; y = {y}; double_click = ${double_click} }} | ConvertTo-Json -Compress
+Start-Sleep -Milliseconds 25
+if ({restore_flag} -and $haveOrig) {{
+    [NodaMouse]::SetCursorPos($orig.X, $orig.Y) | Out-Null
+}}
+Start-Sleep -Milliseconds 220
+[PSCustomObject]@{{ clicked = $true; x = {x}; y = {y}; double_click = ${double_click}; restored_user_cursor = {restore_flag} }} | ConvertTo-Json -Compress
 "#
     );
     let out = run_powershell(&script)?;
-    Ok(serde_json::from_str(&out).unwrap_or_else(|_| json!({ "clicked": true, "x": x, "y": y })))
+    Ok(serde_json::from_str(&out).unwrap_or_else(|_| {
+        json!({ "clicked": true, "x": x, "y": y, "restored_user_cursor": restore_user_cursor })
+    }))
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn desktop_click(x: i32, y: i32, _right_click: bool, double_click: bool) -> anyhow::Result<Value> {
-    Ok(json!({ "clicked": true, "x": x, "y": y, "double_click": double_click, "simulated_non_windows": true }))
+pub fn desktop_click(
+    x: i32,
+    y: i32,
+    _right_click: bool,
+    double_click: bool,
+    restore_user_cursor: bool,
+) -> anyhow::Result<Value> {
+    Ok(json!({
+        "clicked": true,
+        "x": x,
+        "y": y,
+        "double_click": double_click,
+        "restored_user_cursor": restore_user_cursor,
+        "simulated_non_windows": true
+    }))
 }
 
 /// Type text into the currently focused Windows control (and optionally press Enter).
@@ -587,5 +717,22 @@ mod tests {
             escape_sendkeys_text("Happy birthday! (100% + fun)"),
             "Happy birthday! {(}100{%} {+} fun{)}"
         );
+    }
+
+    #[test]
+    fn escapes_toast_xml_entities_safely() {
+        assert_eq!(
+            escape_xml(r#"Noda <Done> & "OK" '100%'"#),
+            "Noda &lt;Done&gt; &amp; &quot;OK&quot; &apos;100%&apos;"
+        );
+    }
+
+    #[test]
+    fn desktop_click_reports_restore_user_cursor_flag() {
+        let res = desktop_click(420, 310, false, false, true).unwrap();
+        assert_eq!(res["clicked"], true);
+        assert_eq!(res["x"], 420);
+        assert_eq!(res["y"], 310);
+        assert_eq!(res["restored_user_cursor"], true);
     }
 }

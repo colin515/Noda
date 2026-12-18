@@ -21,12 +21,26 @@ describe("Noda Desktop Store Core Flows", () => {
         chatId: null,
         currentGoal: "",
         currentStepLabel: "",
+        planSteps: [],
+        pendingQuestion: null,
         liveTraces: [],
         activeSlots: 0,
         maxSafeSlots: 3,
         virtualCursorActive: false,
+        cursorState: {
+          visible: false,
+          controlling: false,
+          status: "idle",
+          x: 480,
+          y: 280,
+          clicking: false,
+          action_label: "Noda Agent",
+          ignore_user_mouse: true,
+          pause_hotkey: "Escape",
+        },
         miniHudOpen: false,
         miniChatMessages: [],
+        completionToast: null,
       },
     });
   });
@@ -95,5 +109,34 @@ describe("Noda Desktop Store Core Flows", () => {
     expect(useNodaStore.getState().settings.safeModeActive).toBe(true);
     useNodaStore.getState().restoreLastKnownGood();
     expect(useNodaStore.getState().settings.safeModeActive).toBe(false);
+  });
+
+  it("enables v0.4.0 virtual pointer, ignore-mouse, border glow, notifications, and step isolation by default", () => {
+    const s = useNodaStore.getState().settings;
+    expect(s.agentVirtualPointerEnabled).toBe(true);
+    expect(s.ignoreUserMouseWhileWorking).toBe(true);
+    expect(s.screenBorderGlowEnabled).toBe(true);
+    expect(s.taskCompleteNotificationEnabled).toBe(true);
+    expect(s.stepIsolatedLongTasks).toBe(true);
+    expect(s.nodaVersion).toBe("0.4.0");
+  });
+
+  it("routes mid-task chat submits as live redirects and resolves ask_user questions", async () => {
+    useNodaStore.setState((s) => ({
+      activeRun: { ...s.activeRun, status: "running" },
+    }));
+    await useNodaStore.getState().submitPrompt("Use blue instead of red");
+    const msgs = useNodaStore.getState().activeRun.miniChatMessages;
+    expect(msgs.some((m) => m.text.includes("Use blue instead of red"))).toBe(true);
+
+    useNodaStore.getState().setPendingQuestion({
+      request_id: "ask-test-1",
+      question: "Which recipient should I message?",
+      options: ["SMT", "Alex"],
+    });
+    expect(useNodaStore.getState().activeRun.status).toBe("waiting_user");
+    await useNodaStore.getState().answerAgentQuestion("ask-test-1", "SMT");
+    expect(useNodaStore.getState().activeRun.pendingQuestion).toBeNull();
+    expect(useNodaStore.getState().activeRun.status).toBe("running");
   });
 });

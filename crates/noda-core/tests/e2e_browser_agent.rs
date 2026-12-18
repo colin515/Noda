@@ -9,7 +9,8 @@
 //!   3. Real headless Chrome via `CdpBrowser` (when Chrome/Edge is available on the host).
 
 use noda_core::agent::{
-    execute_agent_turn, AgentRunRequest, AgentRuntimeContext, ChatHistoryMessage, RunControl,
+    execute_agent_turn, execute_agent_turn_with_events, AgentEvent, AgentRunRequest,
+    AgentRuntimeContext, ChatHistoryMessage, RunControl,
 };
 use noda_core::browser::CdpBrowser;
 use noda_core::guard::SecurityGuard;
@@ -277,6 +278,9 @@ async fn real_cdp_browser_solves_first_9_youtube_videos_most_likes_and_stays_on_
             memory_context: String::new(),
             dry_run: false,
             max_steps: 10,
+            step_isolation: false,
+            ignore_user_mouse: true,
+            max_plan_steps: 40,
         },
         |_| {},
     )
@@ -463,6 +467,9 @@ async fn anti_give_up_loop_nudges_model_and_preserves_conversation_history() {
             memory_context: String::new(),
             dry_run: false,
             max_steps: 8,
+            step_isolation: false,
+            ignore_user_mouse: true,
+            max_plan_steps: 40,
         },
         |_| {},
     )
@@ -507,6 +514,9 @@ async fn agent_never_fakes_success_when_ollama_is_offline() {
             memory_context: String::new(),
             dry_run: false,
             max_steps: 5,
+            step_isolation: false,
+            ignore_user_mouse: true,
+            max_plan_steps: 40,
         },
         |_| {},
     )
@@ -515,4 +525,351 @@ async fn agent_never_fakes_success_when_ollama_is_offline() {
     assert!(!result.ok);
     assert!(result.ollama_offline);
     assert!(result.reply.contains("Ollama Is Not Running"));
+}
+
+#[tokio::test]
+async fn long_task_step_isolated_execution_resets_context_between_steps() {
+    let step2_saw_ledger = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let step2_leaked_bulky_raw = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let s2_ledger = step2_saw_ledger.clone();
+    let s2_leak = step2_leaked_bulky_raw.clone();
+    let call_idx = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ci = call_idx.clone();
+
+    let ollama_port = spawn_http_server(move |path, body| {
+        if path == "/api/version" {
+            return ("application/json".into(), r#"{"version":"0.9.4"}"#.into());
+        }
+        if path == "/api/tags" {
+            return ("application/json".into(), r#"{"models":[{"name":"qwen3.5:9b"}]}"#.into());
+        }
+        if path == "/api/ps" {
+            return ("application/json".into(), r#"{"models":[]}"#.into());
+        }
+        if path == "/api/chat" {
+            let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+            // Planner call uses format == "json"
+            if parsed.get("format").and_then(|v| v.as_str()) == Some("json") {
+                let plan_json = json!({
+                    "needs_clarification": false,
+                    "question": "",
+                    "options": [],
+                    "steps": [
+                        { "title": "Inspect workspace", "goal": "List workspace files", "done_criteria": "Files listed" },
+                        { "title": "Confirm result", "goal": "Verify summary", "done_criteria": "Verified" }
+                    ]
+                });
+                return (
+                    "application/json".into(),
+                    json!({
+                        "model": "qwen3.5:9b",
+                        "done": true,
+                        "message": { "role": "assistant", "content": plan_json.to_string() }
+                    })
+                    .to_string(),
+                );
+            }
+
+            let step = ci.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let resp = match step {
+                // Step 1, turn 0: run shell command returning bulky raw payload
+                0 => json!({
+                    "model": "qwen3.5:9b",
+                    "done": true,
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "shell_run",
+                                "arguments": { "command": "printf 'BULKY_STEP1_RAW_DATA_%.0s' $(seq 1 80)" }
+                            }
+                        }]
+                    }
+                }),
+                // Step 1, turn 1: complete step 1 with concise summary
+                1 => json!({
+                    "model": "qwen3.5:9b",
+                    "done": true,
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "complete_step",
+                                "arguments": { "summary": "Opened workspace cleanly", "ok": true }
+                            }
+                        }]
+                    }
+                }),
+                // Step 2, turn 0: inspect incoming context to verify isolation!
+                _ => {
+                    let blob = body.to_string();
+                    if blob.contains("Opened workspace cleanly") {
+                        s2_ledger.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    if blob.contains("BULKY_STEP1_RAW_DATA") {
+                        s2_leak.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    json!({
+                        "model": "qwen3.5:9b",
+                        "done": true,
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [{
+                                "function": {
+                                    "name": "complete_step",
+                                    "arguments": { "summary": "Verified cleanly in isolated context", "ok": true }
+                                }
+                            }]
+                        }
+                    })
+                }
+            };
+            return ("application/json".into(), resp.to_string());
+        }
+        ("text/plain".into(), "404".into())
+    })
+    .await;
+
+    let tmp = tempdir().unwrap();
+    let ctx = AgentRuntimeContext {
+        user_data_dir: tmp.path().join("appdata"),
+        browser: CdpBrowser::new(tmp.path().join("p"), 19444, true),
+        guard: SecurityGuard::new(),
+        vault: Arc::new(EphemeralVault::new()),
+        control: RunControl::default(),
+    };
+
+    let mut saw_plan_event = false;
+    let res = execute_agent_turn_with_events(
+        &ctx,
+        AgentRunRequest {
+            chat_id: "isolated-long-task".into(),
+            prompt: "Inspect workspace files, then verify summary".into(),
+            history: vec![],
+            model: "qwen3.5:9b".into(),
+            ollama_base_url: format!("http://127.0.0.1:{ollama_port}"),
+            keep_alive: "5m".into(),
+            memory_context: String::new(),
+            dry_run: false,
+            max_steps: 10,
+            step_isolation: true,
+            ignore_user_mouse: true,
+            max_plan_steps: 40,
+        },
+        |ev| {
+            if let AgentEvent::PlanUpdate(steps) = ev {
+                if steps.len() == 2 {
+                    saw_plan_event = true;
+                }
+            }
+        },
+    )
+    .await;
+
+    assert!(res.ok);
+    assert!(saw_plan_event, "Expected PlanUpdate event for 2-step plan");
+    assert!(
+        step2_saw_ledger.load(std::sync::atomic::Ordering::SeqCst),
+        "Expected Step 2 to see Step 1's concise summary ledger"
+    );
+    assert!(
+        !step2_leaked_bulky_raw.load(std::sync::atomic::Ordering::SeqCst),
+        "Expected Step 2 NOT to receive Step 1's bulky raw tool output"
+    );
+    assert!(res.reply.contains("Completed 2 Isolated Steps"));
+}
+
+#[tokio::test]
+async fn ask_user_tool_pauses_until_answered_and_continues_task() {
+    let saw_answer_in_ollama = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_ans = saw_answer_in_ollama.clone();
+    let call_idx = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ci = call_idx.clone();
+
+    let ollama_port = spawn_http_server(move |path, body| {
+        if path == "/api/version" {
+            return ("application/json".into(), r#"{"version":"0.9.4"}"#.into());
+        }
+        if path == "/api/tags" {
+            return ("application/json".into(), r#"{"models":[{"name":"qwen3.5:9b"}]}"#.into());
+        }
+        if path == "/api/ps" {
+            return ("application/json".into(), r#"{"models":[]}"#.into());
+        }
+        if path == "/api/chat" {
+            let step = ci.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let resp = match step {
+                0 => json!({
+                    "model": "qwen3.5:9b",
+                    "done": true,
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "ask_user",
+                                "arguments": {
+                                    "question": "Which friend should I message?",
+                                    "options": ["SMT", "Alex"]
+                                }
+                            }
+                        }]
+                    }
+                }),
+                _ => {
+                    if body.contains("Alex") && body.contains("user_answer") {
+                        saw_ans.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    json!({
+                        "model": "qwen3.5:9b",
+                        "done": true,
+                        "message": { "role": "assistant", "content": "Messaging Alex as requested!" }
+                    })
+                }
+            };
+            return ("application/json".into(), resp.to_string());
+        }
+        ("text/plain".into(), "404".into())
+    })
+    .await;
+
+    let tmp = tempdir().unwrap();
+    let control = RunControl::default();
+    let control_for_answer = control.clone();
+    let ctx = AgentRuntimeContext {
+        user_data_dir: tmp.path().join("appdata"),
+        browser: CdpBrowser::new(tmp.path().join("p"), 19555, true),
+        guard: SecurityGuard::new(),
+        vault: Arc::new(EphemeralVault::new()),
+        control,
+    };
+
+    let res = execute_agent_turn_with_events(
+        &ctx,
+        AgentRunRequest {
+            chat_id: "ask-user-test".into(),
+            prompt: "Message my friend on Discord".into(),
+            history: vec![],
+            model: "qwen3.5:9b".into(),
+            ollama_base_url: format!("http://127.0.0.1:{ollama_port}"),
+            keep_alive: "5m".into(),
+            memory_context: String::new(),
+            dry_run: false,
+            max_steps: 5,
+            step_isolation: false,
+            ignore_user_mouse: true,
+            max_plan_steps: 40,
+        },
+        move |ev| {
+            if let AgentEvent::AskUser(req) = ev {
+                let c = control_for_answer.clone();
+                let rid = req.request_id.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    c.submit_question_answer(&rid, "Alex".into());
+                });
+            }
+        },
+    )
+    .await;
+
+    assert!(res.ok);
+    assert!(saw_answer_in_ollama.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(res.reply.contains("Alex"));
+}
+
+#[tokio::test]
+async fn live_steering_redirects_running_agent_mid_task() {
+    let saw_redirect = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sr = saw_redirect.clone();
+    let call_idx = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ci = call_idx.clone();
+
+    let ollama_port = spawn_http_server(move |path, body| {
+        if path == "/api/version" {
+            return ("application/json".into(), r#"{"version":"0.9.4"}"#.into());
+        }
+        if path == "/api/tags" {
+            return ("application/json".into(), r#"{"models":[{"name":"qwen3.5:9b"}]}"#.into());
+        }
+        if path == "/api/ps" {
+            return ("application/json".into(), r#"{"models":[]}"#.into());
+        }
+        if path == "/api/chat" {
+            let step = ci.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let resp = match step {
+                0 => json!({
+                    "model": "qwen3.5:9b",
+                    "done": true,
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "desktop_list_windows",
+                                "arguments": {}
+                            }
+                        }]
+                    }
+                }),
+                _ => {
+                    if body.contains("[LIVE USER REDIRECT]: Use blue instead of red") {
+                        sr.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    json!({
+                        "model": "qwen3.5:9b",
+                        "done": true,
+                        "message": { "role": "assistant", "content": "Switched to blue as redirected!" }
+                    })
+                }
+            };
+            return ("application/json".into(), resp.to_string());
+        }
+        ("text/plain".into(), "404".into())
+    })
+    .await;
+
+    let tmp = tempdir().unwrap();
+    let control = RunControl::default();
+    let control_for_steer = control.clone();
+    let ctx = AgentRuntimeContext {
+        user_data_dir: tmp.path().join("appdata"),
+        browser: CdpBrowser::new(tmp.path().join("p"), 19666, true),
+        guard: SecurityGuard::new(),
+        vault: Arc::new(EphemeralVault::new()),
+        control,
+    };
+
+    let res = execute_agent_turn_with_events(
+        &ctx,
+        AgentRunRequest {
+            chat_id: "steer-test".into(),
+            prompt: "Paint button red".into(),
+            history: vec![],
+            model: "qwen3.5:9b".into(),
+            ollama_base_url: format!("http://127.0.0.1:{ollama_port}"),
+            keep_alive: "5m".into(),
+            memory_context: String::new(),
+            dry_run: false,
+            max_steps: 5,
+            step_isolation: false,
+            ignore_user_mouse: true,
+            max_plan_steps: 40,
+        },
+        move |ev| {
+            if let AgentEvent::Trace(tr) = ev {
+                if tr.tool_name == "desktop_list_windows" {
+                    control_for_steer.push_steering("Use blue instead of red".into());
+                }
+            }
+        },
+    )
+    .await;
+
+    assert!(res.ok);
+    assert!(saw_redirect.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(res.reply.contains("blue"));
 }

@@ -156,6 +156,81 @@ export const SettingsView: React.FC = () => {
           </label>
         </section>
 
+        {/* 2.5 Agent Mouse Control, Visual Overlay & Notifications */}
+        <section className="p-5 rounded-2xl border border-[var(--noda-border)] bg-[var(--noda-sidebar)] space-y-3">
+          <div className="font-semibold text-sm flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-[#10a37f]" />
+            Agent Mouse Pointer, Visual Overlay &amp; Notifications
+          </div>
+          <label className="flex items-center justify-between gap-4 text-xs py-1 cursor-pointer">
+            <div>
+              <div className="font-medium">Show dedicated Noda virtual mouse pointer</div>
+              <div className="text-[11px] text-[var(--noda-muted)]">
+                Displays a glowing green cursor with click ripples and live action labels wherever the agent interacts.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.agentVirtualPointerEnabled}
+              onChange={(e) => updateSettings({ agentVirtualPointerEnabled: e.target.checked })}
+            />
+          </label>
+          <label className="flex items-center justify-between gap-4 text-xs py-1 cursor-pointer">
+            <div>
+              <div className="font-medium">
+                Ignore my mouse while Noda is working (until {settings.pauseHotkey})
+              </div>
+              <div className="text-[11px] text-[var(--noda-muted)]">
+                Noda saves &amp; restores your cursor around clicks so your mouse won&apos;t interrupt or fight the agent until you press {settings.pauseHotkey}.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.ignoreUserMouseWhileWorking}
+              onChange={(e) => updateSettings({ ignoreUserMouseWhileWorking: e.target.checked })}
+            />
+          </label>
+          <label className="flex items-center justify-between gap-4 text-xs py-1 cursor-pointer">
+            <div>
+              <div className="font-medium">Green screen border glow while controlling PC</div>
+              <div className="text-[11px] text-[var(--noda-muted)]">
+                Lights up your screen edges with a soft emerald shade whenever Noda actively controls apps (amber when paused, blue when asking a question).
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.screenBorderGlowEnabled}
+              onChange={(e) => updateSettings({ screenBorderGlowEnabled: e.target.checked })}
+            />
+          </label>
+          <label className="flex items-center justify-between gap-4 text-xs py-1 cursor-pointer">
+            <div>
+              <div className="font-medium">Windows notification when a task finishes</div>
+              <div className="text-[11px] text-[var(--noda-muted)]">
+                Pops up a native desktop notification when Noda finishes a task or needs your input.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.taskCompleteNotificationEnabled}
+              onChange={(e) => updateSettings({ taskCompleteNotificationEnabled: e.target.checked })}
+            />
+          </label>
+          <label className="flex items-center justify-between gap-4 text-xs py-1 cursor-pointer">
+            <div>
+              <div className="font-medium">Step-by-step isolated context for very long tasks</div>
+              <div className="text-[11px] text-[var(--noda-muted)]">
+                Splits long prompts into atomic steps and gives each step a fresh, clean context window so local models stay fast and accurate.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.stepIsolatedLongTasks}
+              onChange={(e) => updateSettings({ stepIsolatedLongTasks: e.target.checked })}
+            />
+          </label>
+        </section>
+
         {/* 3. Hard Security Guard Status */}
         <section className="p-5 rounded-2xl border border-[#10a37f]/35 bg-[#10a37f]/5 space-y-2">
           <div className="font-semibold text-sm flex items-center gap-2 text-[#10a37f]">
@@ -222,21 +297,36 @@ export const SettingsView: React.FC = () => {
           <div className="text-xs text-[var(--noda-muted)]">{compatNotice}</div>
           <div className="flex flex-wrap gap-2">
             <button
-              onClick={() =>
-                setCompatNotice(
-                  `Checked GitHub Releases (colin515/Noda): Noda v${settings.nodaVersion} is up to date. %APPDATA%\\Noda is preserved across updates.`,
-                )
-              }
+              onClick={async () => {
+                setCompatNotice("Checking GitHub Releases (colin515/Noda)...");
+                try {
+                  const info = await nodaBridge.checkNodaGithubRelease(settings.nodaVersion);
+                  setCompatNotice(
+                    info.update_available
+                      ? `New release available: ${info.latest_tag} (current v${info.current_version}). Download: ${info.release_url}`
+                      : `Noda v${info.current_version} is up to date (latest: ${info.latest_tag}). %APPDATA%\\Noda is preserved across updates.`,
+                  );
+                } catch (err) {
+                  setCompatNotice(`Release check failed: ${err instanceof Error ? err.message : String(err)}`);
+                }
+              }}
               className="px-3 py-1.5 rounded-xl bg-[var(--noda-surface)] hover:bg-[var(--noda-surface-hover)] text-xs"
             >
               Check Noda Releases
             </button>
             <button
-              onClick={() =>
-                setCompatNotice(
-                  `Checked compat.json: OpenClaw ${settings.openClawVersion} matches verified compatible range (2026.12.14–2026.12.99).`,
-                )
-              }
+              onClick={async () => {
+                setCompatNotice("Checking OpenClaw compat.json online...");
+                try {
+                  const res = await nodaBridge.checkOpenClawCompatOnline(
+                    settings.openClawVersion,
+                    settings.openClawVersion,
+                  );
+                  setCompatNotice(`compat.json check: ${res.reason}`);
+                } catch (err) {
+                  setCompatNotice(`compat.json check failed: ${err instanceof Error ? err.message : String(err)}`);
+                }
+              }}
               className="px-3 py-1.5 rounded-xl bg-[var(--noda-surface)] hover:bg-[var(--noda-surface-hover)] text-xs"
             >
               Check OpenClaw Engine Update (compat.json)

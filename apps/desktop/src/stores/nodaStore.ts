@@ -1,9 +1,12 @@
 import { create } from "zustand";
 import type {
+  AskUserRequest,
   BenchmarkRecommendation,
+  CursorOverlayState,
   CustomSkill,
   DotAgent,
   EphemeralSecretPrompt,
+  ExecutionPlanStep,
   MemoryItem,
   NodaSettings,
   PromptPlan,
@@ -51,16 +54,20 @@ export interface QueuedRun {
 }
 
 export interface ActiveRunState {
-  status: "idle" | "running" | "paused";
+  status: "idle" | "running" | "paused" | "waiting_user";
   chatId: string | null;
   currentGoal: string;
   currentStepLabel: string;
+  planSteps: ExecutionPlanStep[];
+  pendingQuestion: AskUserRequest | null;
   liveTraces: TraceEntry[];
   activeSlots: number;
   maxSafeSlots: number;
   virtualCursorActive: boolean;
+  cursorState: CursorOverlayState;
   miniHudOpen: boolean;
   miniChatMessages: Array<{ role: "user" | "agent"; text: string }>;
+  completionToast: string | null;
 }
 
 interface NodaStoreState {
@@ -101,10 +108,17 @@ interface NodaStoreState {
   setSearchQuery: (q: string) => void;
   completeOnboarding: (selectedModel?: string) => void;
   reopenOnboarding: () => void;
+  hydratePersistedSettings: () => Promise<void>;
   refreshRuntimeStatus: () => Promise<void>;
   startLocalServices: () => Promise<void>;
   pullModel: (model: string) => Promise<void>;
   pushLiveTrace: (trace: TraceEntry) => void;
+  setPlanSteps: (steps: ExecutionPlanStep[]) => void;
+  setPendingQuestion: (req: AskUserRequest | null) => void;
+  setCursorState: (state: CursorOverlayState) => void;
+  setPausedFromHost: (paused: boolean) => void;
+  dismissCompletionToast: () => void;
+  answerAgentQuestion: (requestId: string, answer: string) => Promise<void>;
   setPullProgress: (progress: PullProgressEvent | null) => void;
   runBenchmark: () => Promise<void>;
   updateSettings: (patch: Partial<NodaSettings>) => void;
@@ -142,6 +156,37 @@ interface NodaStoreState {
 
 const DEFAULT_CHAT_ID = "chat-welcome";
 
+const DEFAULT_CURSOR_STATE: CursorOverlayState = {
+  visible: false,
+  controlling: false,
+  status: "idle",
+  x: 480,
+  y: 280,
+  clicking: false,
+  action_label: "Noda Agent",
+  ignore_user_mouse: true,
+  pause_hotkey: "Escape",
+};
+
+function persistSettingsSafe(s: NodaSettings) {
+  try {
+    const safeCopy = {
+      ...s,
+      telegram: {
+        connected: s.telegram.connected,
+        botUsername: s.telegram.botUsername,
+        ownerUserId: s.telegram.ownerUserId,
+        liveViewEnabled: s.telegram.liveViewEnabled,
+        liveViewDiffThreshold: s.telegram.liveViewDiffThreshold,
+        setupMode: s.telegram.setupMode,
+      },
+    };
+    void nodaBridge.saveAppSettings(JSON.stringify(safeCopy, null, 2));
+  } catch {
+    // non-fatal
+  }
+}
+
 export const useNodaStore = create<NodaStoreState>((set, get) => ({
   activeSection: "chat",
   sidebarOpen: true,
@@ -159,12 +204,17 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
     alwaysRunImmediately: false,
     pauseHotkey: "Escape",
     pauseHotkeyDisableIn3dApps: true,
+    agentVirtualPointerEnabled: true,
+    ignoreUserMouseWhileWorking: true,
+    screenBorderGlowEnabled: true,
+    taskCompleteNotificationEnabled: true,
+    stepIsolatedLongTasks: true,
     memoryTokenBudget: 600,
     ollamaBaseUrl: "http://127.0.0.1:11434",
     openClawGatewayUrl: "ws://127.0.0.1:18789",
     openClawVersion: "2026.12.15",
     ollamaVersion: "detecting...",
-    nodaVersion: "0.3.0",
+    nodaVersion: "0.4.0",
     safeModeActive: false,
     telegram: {
       connected: false,
@@ -192,7 +242,8 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
       icon: "Code2",
       model: "qwen3.5:9b",
       soulMd: "# SOUL.md\nConcise principal Windows engineer. Verify builds & diffs before finishing.",
-      agentsMd: "# AGENTS.md\nPrefer apply_patch and CLI tools over synthetic mouse clicks. Keep rollback snapshots.",
+      agentsMd:
+        "# AGENTS.md\nPrefer apply_patch and CLI tools over synthetic mouse clicks. Keep rollback snapshots.",
       createdAt: new Date().toISOString(),
     },
   ],
@@ -228,16 +279,20 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
     chatId: null,
     currentGoal: "",
     currentStepLabel: "",
+    planSteps: [],
+    pendingQuestion: null,
     liveTraces: [],
     activeSlots: 0,
     maxSafeSlots: 3,
     virtualCursorActive: false,
+    cursorState: DEFAULT_CURSOR_STATE,
     miniHudOpen: false,
     miniChatMessages: [],
+    completionToast: null,
   },
   updateBanner: {
     nodaUpdateAvailable: false,
-    nodaLatestVersion: "0.2.0",
+    nodaLatestVersion: "0.4.0",
     openClawCompatibleUpdate: null,
     openClawBlockedReason: null,
   },
@@ -247,12 +302,50 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
   setSearchQuery: (q) => set({ searchQuery: q }),
 
   completeOnboarding: (selectedModel) =>
-    set((s) => ({
-      showOnboarding: false,
-      settings: selectedModel ? { ...s.settings, activeModel: selectedModel } : s.settings,
-    })),
+    set((s) => {
+      const next = selectedModel
+        ? { ...s.settings, activeModel: selectedModel }
+        : s.settings;
+      persistSettingsSafe(next);
+      return { showOnboarding: false, settings: next };
+    }),
 
   reopenOnboarding: () => set({ showOnboarding: true }),
+
+  hydratePersistedSettings: async () => {
+    try {
+      const raw = await nodaBridge.loadAppSettings();
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<NodaSettings>;
+      set((s) => {
+        const merged: NodaSettings = {
+          ...s.settings,
+          ...parsed,
+          nodaVersion: "0.4.0",
+          telegram: { ...s.settings.telegram, ...(parsed.telegram ?? {}) },
+        };
+        if (typeof document !== "undefined") {
+          document.documentElement.classList.toggle("light", merged.theme === "light");
+          document.documentElement.classList.toggle("dark", merged.theme === "dark");
+        }
+        return { settings: merged };
+      });
+      const tgStatus = await nodaBridge.telegramGetStatus();
+      set((s) => ({
+        settings: {
+          ...s.settings,
+          telegram: {
+            ...s.settings.telegram,
+            connected: tgStatus.connected,
+            botUsername: tgStatus.bot_username,
+            ownerUserId: tgStatus.owner_user_id,
+          },
+        },
+      }));
+    } catch {
+      // keep defaults on parse error
+    }
+  },
 
   refreshRuntimeStatus: async () => {
     const baseUrl = get().settings.ollamaBaseUrl;
@@ -264,7 +357,6 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
         installed.length > 0 &&
         !installed.some((m) => m.toLowerCase() === activeModel.toLowerCase())
       ) {
-        // Prefer any installed qwen3.5/qwen3 model automatically if default isn't pulled yet
         const preferred =
           installed.find((m) => m.toLowerCase().startsWith("qwen3.5")) ??
           installed.find((m) => m.toLowerCase().startsWith("qwen3")) ??
@@ -332,6 +424,60 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
       },
     })),
 
+  setPlanSteps: (steps) =>
+    set((s) => ({
+      activeRun: {
+        ...s.activeRun,
+        planSteps: steps,
+      },
+    })),
+
+  setPendingQuestion: (req) =>
+    set((s) => ({
+      activeRun: {
+        ...s.activeRun,
+        pendingQuestion: req,
+        status: req ? "waiting_user" : s.activeRun.status === "waiting_user" ? "running" : s.activeRun.status,
+      },
+    })),
+
+  setCursorState: (cursorState) =>
+    set((s) => ({
+      activeRun: {
+        ...s.activeRun,
+        cursorState,
+        virtualCursorActive: cursorState.visible || cursorState.controlling,
+      },
+    })),
+
+  setPausedFromHost: (paused) =>
+    set((s) => ({
+      activeRun: {
+        ...s.activeRun,
+        status: paused ? "paused" : s.activeRun.status === "paused" ? "running" : s.activeRun.status,
+      },
+    })),
+
+  dismissCompletionToast: () =>
+    set((s) => ({ activeRun: { ...s.activeRun, completionToast: null } })),
+
+  answerAgentQuestion: async (requestId, answer) => {
+    const clean = answer.trim();
+    if (!clean) return;
+    await nodaBridge.answerAgentQuestion(requestId, clean);
+    set((s) => ({
+      activeRun: {
+        ...s.activeRun,
+        pendingQuestion: null,
+        status: "running",
+        miniChatMessages: [
+          ...s.activeRun.miniChatMessages.slice(-12),
+          { role: "user", text: clean },
+        ],
+      },
+    }));
+  },
+
   setPullProgress: (progress) => set({ pullProgress: progress }),
 
   runBenchmark: async () => {
@@ -355,15 +501,20 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
         document.documentElement.classList.toggle("light", next.theme === "light");
         document.documentElement.classList.toggle("dark", next.theme === "dark");
       }
+      persistSettingsSafe(next);
       return { settings: next };
     }),
 
   setResourceProfile: (profile) => {
     const maxSafe = profile === "heavy_apps_3d" ? 1 : profile === "balanced" ? 3 : 6;
-    set((s) => ({
-      settings: { ...s.settings, resourceProfile: profile },
-      activeRun: { ...s.activeRun, maxSafeSlots: maxSafe },
-    }));
+    set((s) => {
+      const next = { ...s.settings, resourceProfile: profile };
+      persistSettingsSafe(next);
+      return {
+        settings: next,
+        activeRun: { ...s.activeRun, maxSafeSlots: maxSafe },
+      };
+    });
   },
 
   newChat: (dotId) => {
@@ -390,6 +541,15 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
     const trimmed = rawPrompt.trim();
     if (!trimmed) return;
     const state = get();
+
+    // If a task is currently running or paused, route this prompt as a LIVE REDIRECT instead of dropping it!
+    if (
+      (state.activeRun.status === "running" || state.activeRun.status === "paused") &&
+      !opts?.dryRun
+    ) {
+      get().sendMiniHudSteering(trimmed);
+      return;
+    }
 
     // 1. Safe Mode guard
     if (state.settings.safeModeActive && !opts?.dryRun) {
@@ -471,7 +631,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
       return;
     }
 
-    // 6. Execute REAL Agent Turn via Rust host (Ollama native tool-calling + Edge/Chrome CDP + Shell/Files)
+    // 6. Execute REAL Agent Turn via Rust host
     const chatId = state.activeChatId;
     const chosenModel = opts?.forceModel ?? state.settings.activeModel;
     const userMsg: ChatMessage = {
@@ -492,6 +652,11 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
           ? "15m"
           : "5m";
 
+    const priorMessages = (state.chats.find((c) => c.id === chatId)?.messages ?? [])
+      .filter((m) => m.role === "user" || m.role === "assistant")
+      .slice(-10)
+      .map((m) => ({ role: m.role, content: m.content }));
+
     set((s) => ({
       chats: s.chats.map((c) =>
         c.id === chatId
@@ -509,33 +674,51 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
         chatId,
         currentGoal: trimmed,
         currentStepLabel: `Running on ${chosenModel} via Ollama...`,
+        planSteps: [],
+        pendingQuestion: null,
         liveTraces: [],
         activeSlots: Math.min(s.activeRun.activeSlots + 1, s.activeRun.maxSafeSlots),
-        virtualCursorActive: false,
+        virtualCursorActive: !opts?.dryRun && (s.settings.agentVirtualPointerEnabled || s.settings.screenBorderGlowEnabled),
+        cursorState: {
+          visible: !opts?.dryRun && s.settings.agentVirtualPointerEnabled,
+          controlling: !opts?.dryRun && s.settings.screenBorderGlowEnabled,
+          status: "running",
+          x: 480,
+          y: 280,
+          clicking: false,
+          action_label: "Noda Controlling PC",
+          ignore_user_mouse: s.settings.ignoreUserMouseWhileWorking,
+          pause_hotkey: s.settings.pauseHotkey,
+        },
         miniHudOpen: !opts?.dryRun,
         miniChatMessages: [{ role: "agent", text: `Starting live execution on ${chosenModel}...` }],
+        completionToast: null,
       },
     }));
 
-    const priorMessages = (
-      state.chats.find((c) => c.id === chatId)?.messages ?? []
-    )
-      .filter((m) => m.role === "user" || m.role === "assistant")
-      .slice(-10)
-      .map((m) => ({ role: m.role, content: m.content }));
-
     try {
-      const result = await nodaBridge.executeAgentPrompt({
-        chat_id: chatId,
-        prompt: trimmed,
-        history: priorMessages,
-        model: chosenModel,
-        ollama_base_url: state.settings.ollamaBaseUrl,
-        keep_alive: keepAlive,
-        memory_context: memoryContext,
-        dry_run: Boolean(opts?.dryRun),
-        max_steps: 20,
-      });
+      const result = await nodaBridge.executeAgentPrompt(
+        {
+          chat_id: chatId,
+          prompt: trimmed,
+          history: priorMessages,
+          model: chosenModel,
+          ollama_base_url: state.settings.ollamaBaseUrl,
+          keep_alive: keepAlive,
+          memory_context: memoryContext,
+          dry_run: Boolean(opts?.dryRun),
+          max_steps: 20,
+          step_isolation: state.settings.stepIsolatedLongTasks,
+          ignore_user_mouse: state.settings.ignoreUserMouseWhileWorking,
+          max_plan_steps: 40,
+        },
+        {
+          pauseHotkey: state.settings.pauseHotkey,
+          showVirtualPointer: state.settings.agentVirtualPointerEnabled,
+          showBorderGlow: state.settings.screenBorderGlowEnabled,
+          notifyOnComplete: state.settings.taskCompleteNotificationEnabled,
+        },
+      );
 
       const assistantMsg: ChatMessage = {
         id: `a-${Date.now()}`,
@@ -550,6 +733,11 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
         ollamaOffline: result.ollama_offline,
       };
 
+      const toast =
+        result.ok && !result.aborted && !opts?.dryRun
+          ? `Task completed: ${trimmed.slice(0, 56)}${trimmed.length > 56 ? "..." : ""}`
+          : null;
+
       set((s) => ({
         chats: s.chats.map((c) =>
           c.id === chatId ? { ...c, messages: [...c.messages, assistantMsg] } : c,
@@ -558,9 +746,13 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
           ...s.activeRun,
           status: "idle",
           activeSlots: Math.max(0, s.activeRun.activeSlots - 1),
+          planSteps: [],
+          pendingQuestion: null,
           virtualCursorActive: false,
+          cursorState: DEFAULT_CURSOR_STATE,
           miniHudOpen: false,
           liveTraces: [],
+          completionToast: toast,
         },
       }));
     } catch (err) {
@@ -580,7 +772,10 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
           ...s.activeRun,
           status: "idle",
           activeSlots: Math.max(0, s.activeRun.activeSlots - 1),
+          planSteps: [],
+          pendingQuestion: null,
           virtualCursorActive: false,
+          cursorState: DEFAULT_CURSOR_STATE,
           miniHudOpen: false,
           liveTraces: [],
         },
@@ -749,7 +944,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
             role: "agent",
             text:
               nextStatus === "paused"
-                ? "Paused via hotkey (not aborted). Press Resume or Escape to continue."
+                ? `Paused via hotkey (not aborted). Press Resume or ${s.settings.pauseHotkey} to continue.`
                 : "Resumed active task.",
           },
         ],
@@ -764,7 +959,10 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
         ...s.activeRun,
         status: "idle",
         activeSlots: 0,
+        planSteps: [],
+        pendingQuestion: null,
         virtualCursorActive: false,
+        cursorState: DEFAULT_CURSOR_STATE,
         miniHudOpen: false,
         currentStepLabel: "Aborted by Kill-Switch",
       },
@@ -775,13 +973,15 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
   sendMiniHudSteering: (text) => {
     const clean = text.trim();
     if (!clean) return;
+    void nodaBridge.sendAgentSteering(clean);
     set((s) => ({
       activeRun: {
         ...s.activeRun,
+        status: s.activeRun.status === "paused" ? "running" : s.activeRun.status,
         miniChatMessages: [
           ...s.activeRun.miniChatMessages,
           { role: "user", text: clean },
-          { role: "agent", text: `Steering received: "${clean}".` },
+          { role: "agent", text: `Live redirect sent: "${clean}".` },
         ],
       },
     }));
@@ -832,12 +1032,14 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
   dismissVaultPrompt: () => set({ vaultPrompt: null }),
 
   connectTelegram: (cfg) =>
-    set((s) => ({
-      settings: {
+    set((s) => {
+      const next = {
         ...s.settings,
         telegram: { ...s.settings.telegram, ...cfg },
-      },
-    })),
+      };
+      persistSettingsSafe(next);
+      return { settings: next };
+    }),
 
   restoreLastKnownGood: () =>
     set((s) => ({

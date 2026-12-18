@@ -3,12 +3,14 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   ArrowUp,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
   Cpu,
   Download,
   Globe,
+  HelpCircle,
   KeyRound,
   Loader2,
   Mic,
@@ -59,6 +61,7 @@ export const ChatView: React.FC = () => {
     resolveSlotBlock,
     rollbackTraceSnapshot,
     activeRun,
+    answerAgentQuestion,
     pauseOrResumeActiveRun,
     abortActiveRun,
     requestDemoVaultPrompt,
@@ -66,6 +69,7 @@ export const ChatView: React.FC = () => {
   } = useNodaStore();
 
   const [input, setInput] = useState("");
+  const [questionAnswer, setQuestionAnswer] = useState("");
   const [runWhenAfk, setRunWhenAfk] = useState(false);
   const [voiceActive, setVoiceActive] = useState(false);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
@@ -356,23 +360,64 @@ export const ChatView: React.FC = () => {
             ))
           )}
 
-          {/* Live Running Real-Time Trace Stream */}
+          {/* Live Running Real-Time Trace Stream + Step-Isolated Plan Checklist */}
           {activeRun.status !== "idle" && (
-            <div className="p-4 rounded-2xl border border-[#10a37f]/40 bg-[var(--noda-sidebar)] space-y-2">
+            <div className="p-4 rounded-2xl border border-emerald-400/40 bg-[var(--noda-sidebar)] space-y-3">
               <div className="flex items-center justify-between text-xs font-medium">
                 <span className="flex items-center gap-2 text-[#10a37f]">
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className={`w-4 h-4 ${activeRun.status === "paused" ? "" : "animate-spin"}`} />
                   {activeRun.status === "paused"
-                    ? "Paused (press Escape or Resume to continue)"
-                    : activeRun.currentStepLabel || "Executing real tools..."}
+                    ? `Paused (press ${settings.pauseHotkey} or Resume to continue)`
+                    : activeRun.status === "waiting_user"
+                      ? "Waiting for your answer below..."
+                      : activeRun.currentStepLabel || "Executing real tools..."}
                 </span>
                 <span className="text-[11px] text-[var(--noda-muted)]">
-                  {activeRun.liveTraces.length} step(s) completed
+                  {activeRun.planSteps.length > 0
+                    ? `${activeRun.planSteps.filter((s) => s.status === "done").length}/${activeRun.planSteps.length} steps · `
+                    : ""}
+                  {activeRun.liveTraces.length} action(s)
                 </span>
               </div>
+
+              {activeRun.planSteps.length > 0 && (
+                <div className="rounded-xl bg-[var(--noda-bg)] border border-[var(--noda-border)] p-2.5 space-y-1.5">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--noda-muted)]">
+                    Long-Task Step Plan (Isolated Context Per Step)
+                  </div>
+                  {activeRun.planSteps.map((s) => (
+                    <div key={s.index} className="flex items-start gap-2 text-xs">
+                      {s.status === "done" ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                      ) : s.status === "in_progress" ? (
+                        <Loader2 className="w-3.5 h-3.5 text-emerald-300 animate-spin shrink-0 mt-0.5" />
+                      ) : (
+                        <span className="w-3.5 h-3.5 rounded-full border border-zinc-600 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0">
+                        <span
+                          className={
+                            s.status === "done"
+                              ? "text-[var(--noda-muted)] line-through"
+                              : s.status === "in_progress"
+                                ? "text-[var(--noda-text)] font-medium"
+                                : "text-[var(--noda-muted)]"
+                          }
+                        >
+                          Step {s.index}: {s.title}
+                        </span>
+                        {s.summary && s.status === "done" && (
+                          <div className="text-[10px] text-emerald-300/80">{s.summary}</div>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {activeRun.liveTraces.length > 0 && (
                 <div className="space-y-1.5 pt-1 font-mono text-[11px]">
-                  {activeRun.liveTraces.map((tr) => (
+                  {activeRun.liveTraces.slice(-8).map((tr) => (
                     <div
                       key={tr.id}
                       className="px-2.5 py-1.5 rounded-lg bg-[var(--noda-bg)] border border-[var(--noda-border)] flex items-center justify-between gap-2"
@@ -385,6 +430,61 @@ export const ChatView: React.FC = () => {
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Interactive Agent Clarification Card (`ask_user`) */}
+          {activeRun.pendingQuestion && (
+            <div className="p-4 rounded-2xl border border-sky-400/50 bg-sky-500/10 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <HelpCircle className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <div className="text-sm font-semibold text-sky-100">
+                    {activeRun.pendingQuestion.question}
+                  </div>
+                  {activeRun.pendingQuestion.context && (
+                    <p className="text-xs text-sky-200/80">{activeRun.pendingQuestion.context}</p>
+                  )}
+                </div>
+              </div>
+              {activeRun.pendingQuestion.options.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {activeRun.pendingQuestion.options.map((opt) => (
+                    <button
+                      key={opt}
+                      onClick={() =>
+                        void answerAgentQuestion(activeRun.pendingQuestion!.request_id, opt)
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/40 text-xs font-medium text-white transition"
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const ans = questionAnswer.trim();
+                  if (!ans) return;
+                  setQuestionAnswer("");
+                  void answerAgentQuestion(activeRun.pendingQuestion!.request_id, ans);
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  value={questionAnswer}
+                  onChange={(e) => setQuestionAnswer(e.target.value)}
+                  placeholder="Or type your own answer..."
+                  className="flex-1 px-3 py-2 rounded-xl bg-[var(--noda-bg)] border border-sky-400/35 text-xs outline-none"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-medium"
+                >
+                  Reply &amp; Continue
+                </button>
+              </form>
             </div>
           )}
 
@@ -504,9 +604,11 @@ export const ChatView: React.FC = () => {
                 }
               }}
               placeholder={
-                runWhenAfk
-                  ? "Tag task for Run Later / When AFK..."
-                  : "Message Noda (runs real local Ollama tools + Edge/Chrome CDP)..."
+                activeRun.status === "running" || activeRun.status === "paused"
+                  ? "Ask for changes or redirect Noda mid-task..."
+                  : runWhenAfk
+                    ? "Tag task for Run Later / When AFK..."
+                    : "Message Noda (runs real local Ollama tools + Chrome CDP)..."
               }
               className="w-full resize-none bg-transparent text-sm outline-none placeholder:text-[var(--noda-muted)]"
             />
@@ -574,9 +676,13 @@ export const ChatView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => void handleSend()}
-                  disabled={!input.trim() || activeRun.status === "running"}
+                  disabled={!input.trim()}
                   className="p-2 rounded-full bg-[var(--noda-text)] text-[var(--noda-bg)] disabled:opacity-30 hover:opacity-90 transition"
-                  title="Send prompt"
+                  title={
+                    activeRun.status === "running" || activeRun.status === "paused"
+                      ? "Send live redirect to running agent"
+                      : "Send prompt"
+                  }
                 >
                   <ArrowUp className="w-4 h-4" />
                 </button>
@@ -584,7 +690,7 @@ export const ChatView: React.FC = () => {
             </div>
           </div>
           <div className="text-center text-[11px] text-[var(--noda-muted)] mt-2">
-            Noda v{settings.nodaVersion} · Real Ollama + Edge/Chrome CDP + OpenClaw · Data in{" "}
+            Noda v{settings.nodaVersion} · Real Ollama + Chrome CDP + OpenClaw · Data in{" "}
             <code>%APPDATA%\Noda</code> · Press <code>{settings.pauseHotkey}</code> to pause
           </div>
         </div>

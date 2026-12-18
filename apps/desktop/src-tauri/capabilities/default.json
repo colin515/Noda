@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for Noda main window and bottom-right Mini-HUD.",
-  "windows": ["main", "mini-hud"],
+  "description": "Default capability for Noda main window, bottom-right Mini-HUD, and virtual cursor overlay.",
+  "windows": ["main", "mini-hud", "virtual-cursor"],
   "permissions": [
     "core:default",
     "global-shortcut:default"

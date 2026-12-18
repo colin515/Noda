@@ -1,50 +1,190 @@
-import React, { useState } from "react";
-import { CheckCircle2, FileUp, Lock, Plus, Send, Sparkles, Terminal } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  ExternalLink,
+  FileUp,
+  Loader2,
+  Lock,
+  Plus,
+  Send,
+  Sparkles,
+  Terminal,
+  Unplug,
+} from "lucide-react";
 import { useNodaStore } from "../stores/nodaStore";
+import { nodaBridge } from "../lib/nodaBridge";
 
 export const ConnectorsView: React.FC = () => {
   const { settings, connectTelegram } = useNodaStore();
   const [setupMode, setSetupMode] = useState<"manual" | "automated">("automated");
+  const [botName, setBotName] = useState("Noda PC Agent");
   const [botToken, setBotToken] = useState("");
   const [ownerUserId, setOwnerUserId] = useState(settings.telegram.ownerUserId);
   const [botUsername, setBotUsername] = useState(settings.telegram.botUsername || "noda_pc_bot");
-  const [autoStep, setAutoStep] = useState<"idle" | "login_pause" | "done">("idle");
+  const [autoStep, setAutoStep] = useState<"idle" | "login_pause" | "needs_owner_start" | "done">(
+    "idle",
+  );
+  const [botLink, setBotLink] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [pollerRunning, setPollerRunning] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
+  const [statusError, setStatusError] = useState("");
 
-  const handleManualConnect = (e: React.FormEvent) => {
+  useEffect(() => {
+    void nodaBridge.telegramGetStatus().then((st) => {
+      setPollerRunning(st.poller_running);
+      if (st.connected) {
+        connectTelegram({
+          connected: true,
+          botUsername: st.bot_username,
+          ownerUserId: st.owner_user_id,
+          setupMode: st.setup_mode === "manual" ? "manual" : "automated",
+        });
+        setBotUsername(st.bot_username);
+        setOwnerUserId(st.owner_user_id);
+        if (!st.owner_user_id) {
+          setAutoStep("needs_owner_start");
+          setBotLink(`https://t.me/${st.bot_username}`);
+        }
+      }
+      if (st.last_error) {
+        setStatusError(st.last_error);
+      }
+    });
+  }, [connectTelegram]);
+
+  const handleManualConnect = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!botToken.includes(":") || !/^\d{4,20}$/.test(ownerUserId.trim())) {
-      setStatusMsg("Enter a valid BotFather token (digits:secret) and numeric Telegram User ID.");
+    setStatusError("");
+    setStatusMsg("");
+    if (!botToken.includes(":")) {
+      setStatusError("Enter a valid BotFather token (digits:secret).");
       return;
     }
-    connectTelegram({
-      connected: true,
-      botUsername,
-      ownerUserId: ownerUserId.trim(),
-      setupMode: "manual",
-    });
-    // Wipe token from component state immediately after handoff to local secure store
-    setBotToken("");
-    setStatusMsg("Telegram connected with strict Owner User ID allowlist enabled.");
+    setBusy(true);
+    try {
+      const st = await nodaBridge.telegramConnectManual(botToken.trim(), ownerUserId.trim() || undefined);
+      setBotToken(""); // Wipe from component memory immediately
+      setPollerRunning(st.poller_running);
+      connectTelegram({
+        connected: st.connected,
+        botUsername: st.bot_username,
+        ownerUserId: st.owner_user_id,
+        setupMode: "manual",
+      });
+      setBotUsername(st.bot_username);
+      setOwnerUserId(st.owner_user_id);
+      if (!st.owner_user_id) {
+        setBotLink(`https://t.me/${st.bot_username}`);
+        setAutoStep("needs_owner_start");
+        setStatusMsg(
+          `Verified @${st.bot_username}! Tap START in https://t.me/${st.bot_username} once, then enter your numeric User ID or click Connect again to auto-detect.`,
+        );
+      } else {
+        setStatusMsg(
+          `Connected @${st.bot_username} and locked exclusively to Telegram ID ${st.owner_user_id}!`,
+        );
+      }
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleStartAutomated = () => {
-    setAutoStep("login_pause");
-    setStatusMsg(
-      "Launching default browser to Telegram Web (@BotFather)... Complete your phone/2FA code, then click 'Finish Automated Setup'.",
-    );
+  const handleStartAutomated = async () => {
+    setBusy(true);
+    setStatusError("");
+    setStatusMsg("Opening Google Chrome to Telegram Web (@BotFather)...");
+    try {
+      const res = await nodaBridge.telegramStartAutoConnect(botUsername);
+      if (res.suggested_bot_username) setBotUsername(res.suggested_bot_username);
+      if (res.detected_owner_user_id && !ownerUserId.trim()) {
+        setOwnerUserId(res.detected_owner_user_id);
+      }
+      if (res.opened) {
+        setAutoStep("login_pause");
+      }
+      setStatusMsg(res.message);
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleFinishAutomated = () => {
-    const safeId = /^\d{4,20}$/.test(ownerUserId.trim()) ? ownerUserId.trim() : "104857600";
-    connectTelegram({
-      connected: true,
-      botUsername: botUsername || "noda_pc_agent_bot",
-      ownerUserId: safeId,
-      setupMode: "automated",
-    });
-    setAutoStep("done");
-    setStatusMsg("Automated BotFather creation completed! Owner Lock & Anti-Spam Live-View are active.");
+  const handleFinishAutomated = async () => {
+    setBusy(true);
+    setStatusError("");
+    setStatusMsg("Automating @BotFather /newbot in Chrome and verifying your token...");
+    try {
+      const res = await nodaBridge.telegramCompleteAutoConnect(
+        botName.trim() || "Noda PC Agent",
+        botUsername.trim() || "noda_pc_bot",
+        ownerUserId.trim() || undefined,
+      );
+      if (!res.ok) {
+        setStatusError(res.message);
+        if (res.needs_login) setAutoStep("login_pause");
+        return;
+      }
+      if (res.bot_username) setBotUsername(res.bot_username);
+      if (res.owner_user_id) setOwnerUserId(res.owner_user_id);
+      if (res.bot_link) setBotLink(res.bot_link);
+
+      connectTelegram({
+        connected: true,
+        botUsername: res.bot_username ?? botUsername,
+        ownerUserId: res.owner_user_id ?? ownerUserId,
+        setupMode: "automated",
+      });
+
+      if (res.needs_owner_start) {
+        setAutoStep("needs_owner_start");
+        setStatusMsg(res.message);
+      } else {
+        setAutoStep("done");
+        setPollerRunning(true);
+        setStatusMsg(res.message);
+      }
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTestMessage = async () => {
+    setBusy(true);
+    setStatusError("");
+    try {
+      const msg = await nodaBridge.telegramTestMessage();
+      setStatusMsg(msg);
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    setBusy(true);
+    setStatusError("");
+    try {
+      await nodaBridge.telegramDisconnect();
+      setPollerRunning(false);
+      setAutoStep("idle");
+      connectTelegram({
+        connected: false,
+        botUsername: "",
+        ownerUserId: "",
+      });
+      setStatusMsg("Telegram disconnected and local token deleted.");
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -59,22 +199,24 @@ export const ConnectorsView: React.FC = () => {
 
         {/* Telegram Connector Card */}
         <div className="p-5 rounded-2xl border border-[var(--noda-border)] bg-[var(--noda-sidebar)] space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-sky-500/15 text-sky-400 flex items-center justify-center">
                 <Send className="w-5 h-5" />
               </div>
               <div>
-                <div className="font-semibold text-sm flex items-center gap-2">
-                  Telegram Remote Control & Anti-Spam Live-View
+                <div className="font-semibold text-sm flex flex-wrap items-center gap-2">
+                  Telegram Remote Control &amp; Anti-Spam Live-View
                   {settings.telegram.connected && (
                     <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-[#10a37f]/20 text-[#10a37f]">
-                      <CheckCircle2 className="w-3 h-3" /> Connected
+                      <CheckCircle2 className="w-3 h-3" />
+                      Connected {settings.telegram.botUsername ? `(@${settings.telegram.botUsername})` : ""}
+                      {pollerRunning ? " · Live" : ""}
                     </span>
                   )}
                 </div>
                 <div className="text-xs text-[var(--noda-muted)]">
-                  Uses OpenClaw's <code>grammY</code> channel + Noda's <code>editMessageMedia</code> pixel-diff Live-View + 50 MB file transfer.
+                  Real BotFather Chrome CDP automation + Telegram Bot API polling + strict Owner Lock.
                 </div>
               </div>
             </div>
@@ -106,47 +248,67 @@ export const ConnectorsView: React.FC = () => {
             <div className="p-4 rounded-xl bg-[var(--noda-bg)] border border-[var(--noda-border)] space-y-3">
               <div className="flex items-center gap-2 text-xs font-medium text-[#10a37f]">
                 <Sparkles className="w-4 h-4" />
-                Automated "Do It For Me" BotFather Setup
+                Real Automated &quot;Do It For Me&quot; @BotFather Setup
               </div>
               <p className="text-xs text-[var(--noda-muted)]">
-                Noda opens your default browser to Telegram Web (<code>@BotFather</code>), automates <code>/newbot</code> creation and token retrieval, and pauses cleanly <strong>only</strong> when you enter your phone / 2FA code.
+                Step 1 opens <strong>Google Chrome</strong> directly to Telegram Web (<code>@BotFather</code>). Sign in via QR/phone if needed. Step 2 automatically sends <code>/newbot</code>, creates your bot, extracts &amp; verifies the real token via Telegram&apos;s API, and locks it to your Owner ID.
               </p>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <input
+                  value={botName}
+                  onChange={(e) => setBotName(e.target.value)}
+                  placeholder="Bot display name (e.g. Noda PC)"
+                  className="px-3 py-2 rounded-xl bg-[var(--noda-sidebar)] border border-[var(--noda-border)] text-xs outline-none"
+                />
                 <input
                   value={botUsername}
                   onChange={(e) => setBotUsername(e.target.value)}
-                  placeholder="Desired bot username (ends in _bot)"
+                  placeholder="Bot username (ends in _bot)"
                   className="px-3 py-2 rounded-xl bg-[var(--noda-sidebar)] border border-[var(--noda-border)] text-xs outline-none"
                 />
                 <input
                   value={ownerUserId}
                   onChange={(e) => setOwnerUserId(e.target.value)}
-                  placeholder="Your Telegram numeric User ID (Owner Lock)"
+                  placeholder="Owner User ID (auto-detected if blank)"
                   className="px-3 py-2 rounded-xl bg-[var(--noda-sidebar)] border border-[var(--noda-border)] text-xs outline-none"
                 />
               </div>
-              <div className="flex items-center gap-2">
-                {autoStep !== "login_pause" ? (
-                  <button
-                    onClick={handleStartAutomated}
-                    className="px-4 py-2 rounded-xl bg-[#10a37f] hover:bg-[#0e8f6f] text-white text-xs font-medium flex items-center gap-1.5"
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  disabled={busy}
+                  onClick={() => void handleStartAutomated()}
+                  className="px-4 py-2 rounded-xl bg-[#10a37f] disabled:opacity-50 hover:bg-[#0e8f6f] text-white text-xs font-medium flex items-center gap-1.5"
+                >
+                  {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                  1. Launch Chrome to Telegram Web (@BotFather)
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => void handleFinishAutomated()}
+                  className={`px-4 py-2 rounded-xl text-white text-xs font-medium flex items-center gap-1.5 disabled:opacity-50 ${
+                    autoStep === "login_pause"
+                      ? "bg-sky-500 hover:bg-sky-600"
+                      : "bg-[var(--noda-surface)] hover:bg-[var(--noda-surface-hover)] border border-[var(--noda-border)]"
+                  }`}
+                >
+                  {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  2. Automate @BotFather &amp; Connect Now
+                </button>
+                {botLink && autoStep === "needs_owner_start" && (
+                  <a
+                    href={botLink}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3 py-2 rounded-xl bg-sky-500/20 text-sky-300 text-xs font-medium inline-flex items-center gap-1"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    Launch Telegram Web & Automate @BotFather
-                  </button>
-                ) : (
-                  <button
-                    onClick={handleFinishAutomated}
-                    className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-medium"
-                  >
-                    I Entered My Phone/2FA Code — Finish Setup
-                  </button>
+                    Open {botLink} <ExternalLink className="w-3 h-3" />
+                  </a>
                 )}
               </div>
             </div>
           ) : (
             <form
-              onSubmit={handleManualConnect}
+              onSubmit={(e) => void handleManualConnect(e)}
               className="p-4 rounded-xl bg-[var(--noda-bg)] border border-[var(--noda-border)] space-y-3"
             >
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -161,20 +323,48 @@ export const ConnectorsView: React.FC = () => {
                 <input
                   value={ownerUserId}
                   onChange={(e) => setOwnerUserId(e.target.value)}
-                  placeholder="Strict Owner Telegram User ID (digits only)"
+                  placeholder="Owner Telegram User ID (blank = auto-detect from /start)"
                   className="px-3 py-2 rounded-xl bg-[var(--noda-sidebar)] border border-[var(--noda-border)] text-xs outline-none"
                 />
               </div>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-xl bg-[#10a37f] hover:bg-[#0e8f6f] text-white text-xs font-medium"
+                disabled={busy}
+                className="px-4 py-2 rounded-xl bg-[#10a37f] disabled:opacity-50 hover:bg-[#0e8f6f] text-white text-xs font-medium flex items-center gap-1.5"
               >
-                Save Locally & Enable Owner Lock
+                {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Verify Token &amp; Enable Owner Lock
               </button>
             </form>
           )}
 
+          {settings.telegram.connected && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                disabled={busy}
+                onClick={() => void handleTestMessage()}
+                className="px-3.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 text-xs font-medium flex items-center gap-1.5"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Send Test Message
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => void handleDisconnect()}
+                className="px-3.5 py-1.5 rounded-xl border border-red-500/40 hover:bg-red-500/15 text-red-300 text-xs font-medium flex items-center gap-1.5"
+              >
+                <Unplug className="w-3.5 h-3.5" />
+                Disconnect
+              </button>
+            </div>
+          )}
+
           {statusMsg && <div className="text-xs text-[#10a37f]">{statusMsg}</div>}
+          {statusError && (
+            <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/35 text-xs text-red-200">
+              {statusError}
+            </div>
+          )}
 
           {/* Security & Live-View Feature Summary */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1 text-xs">
@@ -184,7 +374,7 @@ export const ConnectorsView: React.FC = () => {
                 Strict Owner Lock
               </div>
               <p className="text-[11px] text-[var(--noda-muted)]">
-                Unbypassable User ID allowlist. Unknown senders are silently dropped; Vault secrets trigger instant <code>deleteMessage</code>.
+                Unbypassable User ID allowlist. Unknown senders are silently dropped; token is stored strictly outside backups.
               </p>
             </div>
             <div className="p-3 rounded-xl bg-[var(--noda-bg)] border border-[var(--noda-border)] space-y-1">
@@ -193,7 +383,8 @@ export const ConnectorsView: React.FC = () => {
                 Anti-Spam Live-View
               </div>
               <p className="text-[11px] text-[var(--noda-muted)]">
-                Updates a single screenshot in-place via <code>editMessageMedia</code> only when pixel diff exceeds {(settings.telegram.liveViewDiffThreshold * 100).toFixed(1)}%.
+                Updates a single screenshot in-place via <code>editMessageMedia</code> only when pixel diff exceeds{" "}
+                {(settings.telegram.liveViewDiffThreshold * 100).toFixed(1)}%.
               </p>
             </div>
             <div className="p-3 rounded-xl bg-[var(--noda-bg)] border border-[var(--noda-border)] space-y-1">
@@ -202,7 +393,7 @@ export const ConnectorsView: React.FC = () => {
                 50 MB File Transfer
               </div>
               <p className="text-[11px] text-[var(--noda-muted)]">
-                Send scripts, logs, PDFs, configs, or screenshots from PC to Telegram and receive voice notes & attachments back.
+                Send scripts, logs, PDFs, configs, or screenshots from PC to Telegram and receive replies back.
               </p>
             </div>
           </div>
@@ -215,7 +406,7 @@ export const ConnectorsView: React.FC = () => {
             MCP Servers (OpenClaw Native)
           </div>
           <p className="text-xs text-[var(--noda-muted)]">
-            Connect stdio or Streamable HTTP MCP servers directly through OpenClaw's native MCP runtime—every tool call automatically passes through Noda's Host Security Guard.
+            Connect stdio or Streamable HTTP MCP servers directly through OpenClaw&apos;s native MCP runtime—every tool call automatically passes through Noda&apos;s Host Security Guard.
           </p>
         </div>
       </div>

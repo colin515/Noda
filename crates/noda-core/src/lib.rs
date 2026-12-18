@@ -10,6 +10,7 @@ pub mod recovery;
 pub mod replay;
 pub mod slots;
 pub mod storage;
+pub mod telegram;
 pub mod updater;
 pub mod vault;
 pub mod watchdog;
