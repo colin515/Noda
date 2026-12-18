@@ -1,0 +1,29 @@
+{
+  "name": "noda-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Noda — Local-First Windows AI Desktop Agent (Powered by OpenClaw + Ollama)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/colin515/Noda.git"
+  },
+  "scripts": {
+    "dev:desktop": "pnpm --filter @noda/desktop dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "test:rust": "cargo test --workspace",
+    "test:all": "cargo test --workspace && pnpm -r typecheck && pnpm -r test",
+    "audit:licenses": "node scripts/audit-licenses.mjs",
+    "prepare:sidecar": "node scripts/prepare-sidecar.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  }
+}

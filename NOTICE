@@ -1,0 +1,44 @@
+Noda — Local-First Windows AI Desktop Agent
+Copyright (c) 2026 Noda Contributors
+
+Noda is an independent project ("Powered by OpenClaw") and is not affiliated with
+or endorsed by the OpenClaw Foundation or Ollama. All trademarks remain the
+property of their respective owners.
+
+This distribution includes or interfaces with the following major permissive
+open-source foundations (see THIRD_PARTY_LICENSES.md for the complete audited
+dependency inventory and full license texts):
+
+1. OpenClaw (MIT License)
+   Copyright (c) 2026 OpenClaw Foundation
+   https://github.com/openclaw/openclaw
+
+2. Ollama (MIT License)
+   Copyright (c) Ollama
+   https://github.com/ollama/ollama
+
+3. Tauri v2 & Official Plugins (Apache-2.0 OR MIT)
+   Copyright (c) 2015 - Present The Tauri Programme within The Commons Conservancy
+   https://github.com/tauri-apps/tauri
+
+4. Microsoft windows-rs & Playwright (MIT / Apache-2.0)
+   Copyright (c) Microsoft Corporation
+
+5. RustCrypto zeroize (Apache-2.0 OR MIT)
+   Copyright (c) RustCrypto Developers
+
+6. React, Vite, Tailwind CSS, Radix UI, Zustand, Shiki, react-markdown (MIT)
+   Respective authors and contributors.
+
+7. Lucide Icons (ISC License; includes icons derived from Feather under MIT License)
+   Copyright (c) 2026 Lucide Contributors
+   Portions Copyright (c) 2013-2023 Cole Bemis (Feather Icons, MIT License)
+
+8. grammY Telegram Bot Framework (MIT License)
+   Copyright (c) grammY Contributors
+
+9. Node.js Runtime (MIT License)
+   Copyright Node.js contributors
+
+10. NSIS Nullsoft Scriptable Install System (zlib/libpng License)
+    Copyright (c) Nullsoft, Inc. and NSIS Contributors

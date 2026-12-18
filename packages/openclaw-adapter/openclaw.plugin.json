@@ -1,0 +1,17 @@
+{
+  "id": "noda-host-guard",
+  "name": "Noda Host Guard & Live-View Plugin",
+  "version": "0.1.0",
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "guardEndpoint": { "type": "string" },
+      "ownerTelegramUserId": { "type": "string" },
+      "liveViewDiffThreshold": { "type": "number" }
+    },
+    "additionalProperties": false
+  }
+}

@@ -1,0 +1,30 @@
+name: License Compliance Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: pnpm install
+
+      - name: Run strict permissive license audit (Rust + npm)
+        run: node scripts/audit-licenses.mjs
+
+      - name: Verify cargo-deny policy
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses

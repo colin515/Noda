@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Rust build artifacts
+target/
+Cargo.lock
+
+# Frontend builds
+dist/
+apps/desktop/dist/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+
+# Sidecar staging & installer outputs
+staging/
+*.exe
+*.msi
+*.sig
+
+# Local secrets & user data (never commit)
+.env
+.env.*
+*.local
+.noda-dev-data/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

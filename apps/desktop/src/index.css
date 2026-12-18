@@ -1,0 +1,48 @@
+@import "tailwindcss";
+
+:root {
+  --noda-bg: #212121;
+  --noda-sidebar: #171717;
+  --noda-surface: #2f2f2f;
+  --noda-surface-hover: #383838;
+  --noda-border: rgba(255, 255, 255, 0.1);
+  --noda-text: #ececec;
+  --noda-muted: #9b9b9b;
+  --noda-accent: #10a37f;
+}
+
+.light {
+  --noda-bg: #ffffff;
+  --noda-sidebar: #f9f9f9;
+  --noda-surface: #f4f4f4;
+  --noda-surface-hover: #eaeaea;
+  --noda-border: rgba(0, 0, 0, 0.09);
+  --noda-text: #0d0d0d;
+  --noda-muted: #666666;
+  --noda-accent: #10a37f;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, Helvetica, Arial, sans-serif;
+  background-color: var(--noda-bg);
+  color: var(--noda-text);
+}
+
+/* Crisp custom scrollbars matching ChatGPT web aesthetic */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(155, 155, 155, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(155, 155, 155, 0.45);
+}
