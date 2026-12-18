@@ -46,6 +46,8 @@ pub struct OllamaChatMessage {
     #[serde(default)]
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<OllamaToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,

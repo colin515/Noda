@@ -1,12 +1,13 @@
 //! Real Native Chrome DevTools Protocol (CDP) Browser Automation Engine.
 //!
-//! Controls the user's real installed Microsoft Edge or Google Chrome (zero extra 300 MB
-//! Chromium download required) over local CDP WebSocket (`127.0.0.1:<port>`).
-//!
-//! - On Windows desktop: launches a **visible** browser window with a persistent Noda profile
-//!   (`%APPDATA%\Noda\browser-profile`) so tabs STAY OPEN for the user to see and use!
-//! - Automatically enforces `SafeBrowsingFilter` before every navigation.
-//! - Wraps untrusted page text through `web_security::isolate_untrusted_content`.
+//! - Prefers an already-open Chromium browser (Chrome / Brave / Edge) or defaults to
+//!   **Google Chrome FIRST** (`chrome.exe`) when no browser is open (falling back to Brave/Edge
+//!   only if Chrome is not installed).
+//! - Automatically accepts multi-language cookie banners (German + English: "Alle akzeptieren",
+//!   "Accept all", "Akzeptieren", "Zustimmen", "Einverstanden", "I agree", etc.) across top
+//!   document, open Shadow DOM, same-origin iframes, AND cross-origin consent iframes via CDP
+//!   `Page.getFrameTree` + `Page.createIsolatedWorld`!
+//! - Enforces `SafeBrowsingFilter` before every navigation and isolates untrusted page text.
 
 use crate::web_security::{isolate_untrusted_content, SafeBrowsingFilter};
 use anyhow::{anyhow, Context};
@@ -25,6 +26,7 @@ pub struct BrowserPageSummary {
     pub url: String,
     pub title: String,
     pub consent_wall_detected: bool,
+    pub cookies_auto_accepted: bool,
     pub links: Vec<BrowserLink>,
     pub buttons: Vec<String>,
     pub text_preview: String,
@@ -45,6 +47,43 @@ pub struct CdpBrowser {
     http: reqwest::Client,
     safe_browsing: SafeBrowsingFilter,
     next_id: std::sync::Arc<AtomicU64>,
+}
+
+/// Ordered candidate browser paths on Windows: Google Chrome FIRST, then Brave, then Edge.
+pub fn windows_browser_candidates(local_app_data: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "chrome",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe".to_string(),
+        ),
+        (
+            "chrome",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe".to_string(),
+        ),
+        (
+            "chrome",
+            format!(r"{}\Google\Chrome\Application\chrome.exe", local_app_data),
+        ),
+        (
+            "brave",
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe".to_string(),
+        ),
+        (
+            "brave",
+            format!(
+                r"{}\BraveSoftware\Brave-Browser\Application\brave.exe",
+                local_app_data
+            ),
+        ),
+        (
+            "msedge",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".to_string(),
+        ),
+        (
+            "msedge",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe".to_string(),
+        ),
+    ]
 }
 
 impl CdpBrowser {
@@ -68,7 +107,10 @@ impl CdpBrowser {
         self.debug_port
     }
 
-    /// Locate an installed Chromium-based browser (Edge, Chrome, Brave) on Windows/Linux/macOS.
+    /// Locate the best installed Chromium browser:
+    /// - Respects `NODA_BROWSER_BIN` override.
+    /// - On Windows: prefers an already-running browser (Chrome > Brave > Edge); if none is
+    ///   running, defaults to **Google Chrome FIRST**, falling back to Brave then Edge.
     pub fn find_browser_executable() -> Option<PathBuf> {
         if let Ok(custom) = std::env::var("NODA_BROWSER_BIN") {
             let p = PathBuf::from(custom);
@@ -80,16 +122,29 @@ impl CdpBrowser {
         #[cfg(target_os = "windows")]
         {
             let local_app = std::env::var("LOCALAPPDATA").unwrap_or_default();
-            let candidates = [
-                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".to_string(),
-                r"C:\Program Files\Microsoft\Edge\Application\msedge.exe".to_string(),
-                r"C:\Program Files\Google\Chrome\Application\chrome.exe".to_string(),
-                r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe".to_string(),
-                format!(r"{}\Google\Chrome\Application\chrome.exe", local_app),
-                format!(r"{}\BraveSoftware\Brave-Browser\Application\brave.exe", local_app),
-            ];
-            for c in candidates {
-                let p = PathBuf::from(&c);
+            let candidates = windows_browser_candidates(&local_app);
+
+            // Check if a supported browser is already open and match it first
+            if let Ok(out) = Command::new("tasklist").args(["/FO", "CSV", "/NH"]).output() {
+                let txt = String::from_utf8_lossy(&out.stdout).to_lowercase();
+                for preferred in ["chrome.exe", "brave.exe", "msedge.exe"] {
+                    if txt.contains(preferred) {
+                        let key = preferred.trim_end_matches(".exe");
+                        for (kind, path) in &candidates {
+                            if *kind == key {
+                                let p = PathBuf::from(path);
+                                if p.exists() {
+                                    return Some(p);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Default: Google Chrome FIRST, then Brave, then Edge
+            for (_kind, path) in candidates {
+                let p = PathBuf::from(&path);
                 if p.exists() {
                     return Some(p);
                 }
@@ -103,8 +158,10 @@ impl CdpBrowser {
                 "/usr/bin/google-chrome-stable",
                 "/usr/bin/chromium",
                 "/usr/bin/chromium-browser",
+                "/usr/bin/brave-browser",
                 "/usr/bin/microsoft-edge",
                 "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
                 "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
             ] {
                 let p = PathBuf::from(c);
@@ -124,7 +181,7 @@ impl CdpBrowser {
 
         let exe = Self::find_browser_executable().ok_or_else(|| {
             anyhow!(
-                "No Chromium browser (Microsoft Edge or Google Chrome) found. Install Edge or Chrome, or set NODA_BROWSER_BIN."
+                "No Chromium browser (Google Chrome, Brave, or Microsoft Edge) found. Install Google Chrome or set NODA_BROWSER_BIN."
             )
         })?;
 
@@ -175,7 +232,6 @@ impl CdpBrowser {
             .unwrap_or(false)
     }
 
-    /// Return the WebSocket debugger URL of the active page tab (creating a new tab if none exists).
     async fn active_page_ws_url(&self) -> anyhow::Result<String> {
         self.ensure_launched().await?;
         let targets: Vec<Value> = self
@@ -194,7 +250,6 @@ impl CdpBrowser {
             return Ok(ws.to_string());
         }
 
-        // Create a fresh tab if none exist
         let created: Value = self
             .http
             .put(format!(
@@ -212,7 +267,6 @@ impl CdpBrowser {
             .ok_or_else(|| anyhow!("CDP target missing webSocketDebuggerUrl"))
     }
 
-    /// Send a single CDP JSON-RPC command over WebSocket and await its matching response.
     async fn cdp_call(&self, method: &str, params: Value) -> anyhow::Result<Value> {
         let ws_url = self.active_page_ws_url().await?;
         let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
@@ -250,23 +304,27 @@ impl CdpBrowser {
         anyhow::bail!("CDP {} exceeded deadline", method)
     }
 
-    /// Evaluate JavaScript in the live active browser tab (supports `async` / Promises).
+    /// Evaluate JavaScript in the main frame (supports `async` / Promises).
     pub async fn eval_js(&self, expression: &str) -> anyhow::Result<Value> {
-        let wrapped = format!(
-            "(async () => {{ {} }})()",
-            expression
-        );
-        let res = self
-            .cdp_call(
-                "Runtime.evaluate",
-                json!({
-                    "expression": wrapped,
-                    "awaitPromise": true,
-                    "returnByValue": true
-                }),
-            )
-            .await?;
+        self.eval_js_in_context(expression, None).await
+    }
 
+    async fn eval_js_in_context(
+        &self,
+        expression: &str,
+        context_id: Option<u64>,
+    ) -> anyhow::Result<Value> {
+        let wrapped = format!("(async () => {{ {} }})()", expression);
+        let mut params = json!({
+            "expression": wrapped,
+            "awaitPromise": true,
+            "returnByValue": true
+        });
+        if let Some(cid) = context_id {
+            params["contextId"] = json!(cid);
+        }
+
+        let res = self.cdp_call("Runtime.evaluate", params).await?;
         if let Some(exc) = res.get("exceptionDetails") {
             let desc = exc
                 .pointer("/exception/description")
@@ -282,7 +340,134 @@ impl CdpBrowser {
             .unwrap_or(Value::Null))
     }
 
-    /// Navigate the live visible tab to `url`, enforce Safe Browsing, wait for hydration, and return summary.
+    /// Collect all frame IDs (including cross-origin iframes) from CDP `Page.getFrameTree`.
+    async fn list_all_frame_ids(&self) -> Vec<String> {
+        let Ok(tree) = self.cdp_call("Page.getFrameTree", json!({})).await else {
+            return vec![];
+        };
+        let mut out = Vec::new();
+        fn walk(node: &Value, acc: &mut Vec<String>) {
+            if let Some(id) = node.pointer("/frame/id").and_then(|v| v.as_str()) {
+                acc.push(id.to_string());
+            }
+            if let Some(children) = node.get("childFrames").and_then(|v| v.as_array()) {
+                for ch in children {
+                    walk(ch, acc);
+                }
+            }
+        }
+        if let Some(root) = tree.get("frameTree") {
+            walk(root, &mut out);
+        }
+        out
+    }
+
+    /// Automatically detect and click German & English cookie consent accept buttons across
+    /// the main document, open Shadow DOM roots, same-origin iframes, AND cross-origin iframes!
+    pub async fn accept_cookies(&self) -> anyhow::Result<Value> {
+        let cookie_js = r#"
+            const ACCEPT_EXACT = [
+                'alle akzeptieren', 'accept all', 'akzeptieren', 'zustimmen', 'einverstanden',
+                'alle cookies akzeptieren', 'accept all cookies', 'i agree', 'agree',
+                'allow all', 'allow all cookies', 'accept', 'ja, ich stimme zu',
+                'ich stimme zu', 'alles akzeptieren', 'accept & continue', 'agree & continue',
+                'ok, verstanden', 'got it'
+            ];
+            const DIRECT_SELECTORS = [
+                '#onetrust-accept-btn-handler',
+                '#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll',
+                'button[data-testid="uc-accept-all-button"]',
+                'button[aria-label*="Accept all" i]',
+                'button[aria-label*="Alle akzeptieren" i]',
+                'button[title*="Accept all" i]',
+                'button[title*="Alle akzeptieren" i]',
+                'form[action*="consent"] button[type="submit"]',
+                'form[action*="consent"] input[type="submit"]'
+            ];
+
+            function collectAllClickable(root, acc) {
+                if (!root) return;
+                const nodes = root.querySelectorAll
+                    ? root.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"], a[role="button"]')
+                    : [];
+                for (const n of nodes) acc.push(n);
+                const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+                for (const el of all) {
+                    if (el.shadowRoot) collectAllClickable(el.shadowRoot, acc);
+                    if (el.tagName === 'IFRAME') {
+                        try {
+                            if (el.contentDocument) collectAllClickable(el.contentDocument, acc);
+                        } catch (_) {}
+                    }
+                }
+            }
+
+            function isVisible(el) {
+                const r = el.getBoundingClientRect();
+                const style = window.getComputedStyle(el);
+                return r.width > 8 && r.height > 8 && style.visibility !== 'hidden' && style.display !== 'none';
+            }
+
+            // 1. Direct well-known CMP selectors
+            for (const sel of DIRECT_SELECTORS) {
+                const el = document.querySelector(sel);
+                if (el && isVisible(el)) {
+                    el.click();
+                    return { accepted: true, matched: sel, text: (el.innerText || el.value || '').trim().slice(0, 80) };
+                }
+            }
+
+            // 2. Deep text / aria-label scan across main DOM + Shadow DOM + same-origin iframes
+            const clickables = [];
+            collectAllClickable(document, clickables);
+            for (const el of clickables) {
+                if (!isVisible(el)) continue;
+                const label = (el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '')
+                    .replace(/\s+/g, ' ').trim().toLowerCase();
+                if (!label || label.length > 50) continue;
+                if (ACCEPT_EXACT.some(tok => label === tok || label.startsWith(tok + ' ') || label.includes('alle akzeptieren') || label.includes('accept all'))) {
+                    el.scrollIntoView({ block: 'center' });
+                    el.click();
+                    return { accepted: true, matched: 'text', text: label.slice(0, 80) };
+                }
+            }
+            return { accepted: false };
+        "#;
+
+        // Try top frame first (covers top doc + shadow DOM + same-origin iframes)
+        if let Ok(res) = self.eval_js(cookie_js).await {
+            if res.get("accepted").and_then(|v| v.as_bool()) == Some(true) {
+                sleep(Duration::from_millis(900)).await;
+                return Ok(res);
+            }
+        }
+
+        // Try cross-origin child frames (e.g., Sourcepoint / OneTrust / Consent iframes) via CDP isolated world
+        let frame_ids = self.list_all_frame_ids().await;
+        for fid in frame_ids.into_iter().skip(1) {
+            if let Ok(world) = self
+                .cdp_call(
+                    "Page.createIsolatedWorld",
+                    json!({ "frameId": fid, "worldName": "noda_cookie_world" }),
+                )
+                .await
+            {
+                if let Some(cid) = world.get("executionContextId").and_then(|v| v.as_u64()) {
+                    if let Ok(res) = self.eval_js_in_context(cookie_js, Some(cid)).await {
+                        if res.get("accepted").and_then(|v| v.as_bool()) == Some(true) {
+                            sleep(Duration::from_millis(900)).await;
+                            return Ok(res);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(json!({ "accepted": false }))
+    }
+
+    /// Navigate the live visible tab to `url`, enforce Safe Browsing, wait for hydration,
+    /// automatically accept cookie banners, and return a structured summary.
     pub async fn open_url(&self, raw_url: &str) -> anyhow::Result<BrowserPageSummary> {
         let normalized = if raw_url.contains("://") {
             raw_url.trim().to_string()
@@ -306,67 +491,120 @@ impl CdpBrowser {
             .cdp_call("Page.navigate", json!({ "url": safety.normalized_url }))
             .await?;
 
-        // Wait for document readyState === complete + SPA settle (e.g. YouTube Polymer/Lit rendering)
         for _ in 0..30 {
-            sleep(Duration::from_millis(300)).await;
-            if let Ok(state) = self
-                .eval_js("return document.readyState;")
-                .await
-            {
+            sleep(Duration::from_millis(250)).await;
+            if let Ok(state) = self.eval_js("return document.readyState;").await {
                 if state.as_str() == Some("complete") {
                     break;
                 }
             }
         }
-        // Give dynamic JS apps (YouTube, GitHub, etc.) 1.2s to render cards
-        sleep(Duration::from_millis(1200)).await;
+        sleep(Duration::from_millis(1000)).await;
 
-        self.get_page_summary().await
+        // Auto-accept multi-language cookie banners (German & English, including Shadow DOM & iframes)
+        let cookie_res = self.accept_cookies().await.unwrap_or_else(|_| json!({ "accepted": false }));
+        let cookies_auto_accepted = cookie_res
+            .get("accepted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        if cookies_auto_accepted {
+            // Wait briefly for redirect / page reload after consent acceptance
+            sleep(Duration::from_millis(900)).await;
+        }
+
+        let mut summary = self.get_page_summary().await?;
+        summary.cookies_auto_accepted = cookies_auto_accepted;
+        Ok(summary)
     }
 
-    /// Click an element by CSS selector OR visible text / aria-label in the active tab.
+    /// Click an element by CSS selector OR visible text / aria-label across main DOM, Shadow DOM, and iframes.
     pub async fn click(&self, selector_or_text: &str) -> anyhow::Result<Value> {
         let target_json = serde_json::to_string(selector_or_text)?;
         let script = format!(
             r#"
             const target = {target_json};
-            let el = null;
-            try {{ el = document.querySelector(target); }} catch (_) {{}}
-            if (!el) {{
+            function searchRoot(root) {{
+                if (!root) return null;
+                try {{
+                    const direct = root.querySelector ? root.querySelector(target) : null;
+                    if (direct) return direct;
+                }} catch (_) {{}}
                 const needle = target.toLowerCase().trim();
-                const candidates = Array.from(document.querySelectorAll('button, a, [role="button"], input[type="submit"]'));
-                el = candidates.find(node => {{
-                    const txt = (node.innerText || node.textContent || '').toLowerCase().trim();
-                    const aria = (node.getAttribute('aria-label') || '').toLowerCase().trim();
+                const candidates = root.querySelectorAll
+                    ? Array.from(root.querySelectorAll('button, a, [role="button"], input[type="submit"], input[type="button"], [tabindex]'))
+                    : [];
+                const hit = candidates.find(node => {{
+                    const txt = (node.innerText || node.textContent || node.value || '').replace(/\s+/g, ' ').toLowerCase().trim();
+                    const aria = (node.getAttribute('aria-label') || node.getAttribute('title') || '').toLowerCase().trim();
                     return txt === needle || aria === needle || txt.includes(needle) || aria.includes(needle);
                 }});
+                if (hit) return hit;
+                const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+                for (const el of all) {{
+                    if (el.shadowRoot) {{
+                        const found = searchRoot(el.shadowRoot);
+                        if (found) return found;
+                    }}
+                    if (el.tagName === 'IFRAME') {{
+                        try {{
+                            if (el.contentDocument) {{
+                                const found = searchRoot(el.contentDocument);
+                                if (found) return found;
+                            }}
+                        }} catch (_) {{}}
+                    }}
+                }}
+                return null;
             }}
+
+            const el = searchRoot(document);
             if (!el) return {{ clicked: false, error: 'Element not found: ' + target }};
             el.scrollIntoView({{ block: 'center' }});
             el.click();
             return {{
                 clicked: true,
                 tag: el.tagName,
-                text: (el.innerText || el.getAttribute('aria-label') || '').trim().slice(0, 120),
+                text: (el.innerText || el.getAttribute('aria-label') || el.value || '').trim().slice(0, 120),
                 url: location.href
             }};
             "#
         );
         let res = self.eval_js(&script).await?;
-        sleep(Duration::from_millis(1000)).await;
+        sleep(Duration::from_millis(900)).await;
         Ok(res)
     }
 
-    /// Type text into an input field matching CSS selector.
+    /// Type text into an input field matching CSS selector OR placeholder/aria-label/name/type.
     pub async fn type_text(&self, selector: &str, text: &str, press_enter: bool) -> anyhow::Result<Value> {
         let sel_json = serde_json::to_string(selector)?;
         let txt_json = serde_json::to_string(text)?;
         let script = format!(
             r#"
-            const el = document.querySelector({sel_json});
-            if (!el) return {{ ok: false, error: 'Input not found: ' + {sel_json} }};
+            const sel = {sel_json};
+            let el = null;
+            try {{ el = document.querySelector(sel); }} catch (_) {{}}
+            if (!el) {{
+                const needle = sel.toLowerCase().trim();
+                const inputs = Array.from(document.querySelectorAll('input, textarea, [contenteditable="true"]'));
+                el = inputs.find(n => {{
+                    const ph = (n.getAttribute('placeholder') || '').toLowerCase();
+                    const ar = (n.getAttribute('aria-label') || '').toLowerCase();
+                    const nm = (n.getAttribute('name') || '').toLowerCase();
+                    const tp = (n.getAttribute('type') || '').toLowerCase();
+                    return ph.includes(needle) || ar.includes(needle) || nm.includes(needle) || tp === needle;
+                }});
+            }}
+            if (!el) return {{ ok: false, error: 'Input not found: ' + sel }};
             el.focus();
-            el.value = {txt_json};
+            if (el.isContentEditable) {{
+                el.textContent = {txt_json};
+            }} else {{
+                const proto = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')
+                    || Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+                if (proto && proto.set) proto.set.call(el, {txt_json});
+                else el.value = {txt_json};
+            }}
             el.dispatchEvent(new Event('input', {{ bubbles: true }}));
             el.dispatchEvent(new Event('change', {{ bubbles: true }}));
             if ({press_enter}) {{
@@ -378,7 +616,7 @@ impl CdpBrowser {
         );
         let res = self.eval_js(&script).await?;
         if press_enter {
-            sleep(Duration::from_millis(1000)).await;
+            sleep(Duration::from_millis(900)).await;
         }
         Ok(res)
     }
@@ -388,10 +626,11 @@ impl CdpBrowser {
         let script = r#"
             const url = location.href;
             const title = document.title || '';
+            const bodyTxt = (document.body?.innerText || '');
             const consentWall =
                 url.includes('consent.youtube.com') ||
                 url.includes('consent.google.com') ||
-                /before you continue to youtube/i.test(document.body?.innerText || '');
+                /before you continue to youtube|bevor sie zu youtube weitergehen|alle akzeptieren|accept all cookies/i.test(bodyTxt);
 
             const seenHref = new Set();
             const links = [];
@@ -410,7 +649,7 @@ impl CdpBrowser {
                 .filter(Boolean)
                 .slice(0, 20);
 
-            const textPreview = (document.body?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 2500);
+            const textPreview = bodyTxt.replace(/\s+/g, ' ').trim().slice(0, 2500);
             return { url, title, consentWall, links, buttons, textPreview };
         "#;
 
@@ -435,13 +674,13 @@ impl CdpBrowser {
             .and_then(|v| v.as_str())
             .unwrap_or("");
 
-        // Isolate untrusted external webpage content against indirect prompt injection
         let isolated = isolate_untrusted_content(&url, raw_text);
 
         Ok(BrowserPageSummary {
             url,
             title,
             consent_wall_detected,
+            cookies_auto_accepted: false,
             links,
             buttons,
             text_preview: isolated.wrapped_payload,
@@ -454,5 +693,20 @@ impl CdpBrowser {
                 "Page content isolated as untrusted data.".into()
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_browser_priority_prefers_google_chrome_over_edge() {
+        let list = windows_browser_candidates(r"C:\Users\User\AppData\Local");
+        assert_eq!(list[0].0, "chrome");
+        assert!(list[0].1.to_lowercase().contains("chrome.exe"));
+        let chrome_idx = list.iter().position(|(k, _)| *k == "chrome").unwrap();
+        let edge_idx = list.iter().position(|(k, _)| *k == "msedge").unwrap();
+        assert!(chrome_idx < edge_idx);
     }
 }

@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod benchmark;
 pub mod browser;
+pub mod desktop;
 pub mod guard;
 pub mod memory;
 pub mod ollama;

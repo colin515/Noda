@@ -8,7 +8,9 @@
 //!      driving real multi-turn tool calls.
 //!   3. Real headless Chrome via `CdpBrowser` (when Chrome/Edge is available on the host).
 
-use noda_core::agent::{execute_agent_turn, AgentRunRequest, AgentRuntimeContext, RunControl};
+use noda_core::agent::{
+    execute_agent_turn, AgentRunRequest, AgentRuntimeContext, ChatHistoryMessage, RunControl,
+};
 use noda_core::browser::CdpBrowser;
 use noda_core::guard::SecurityGuard;
 use noda_core::vault::EphemeralVault;
@@ -268,6 +270,7 @@ async fn real_cdp_browser_solves_first_9_youtube_videos_most_likes_and_stays_on_
         AgentRunRequest {
             chat_id: "test-yt-chat".into(),
             prompt: "Open a new youtube page and look for the video with the most likes on the homepage of youtube only look at the first 9 videos and stay on the video with the most likes".into(),
+            history: vec![],
             model: "qwen3.5:9b".into(),
             ollama_base_url: format!("http://127.0.0.1:{}", ollama_port),
             keep_alive: "5m".into(),
@@ -286,7 +289,6 @@ async fn real_cdp_browser_solves_first_9_youtube_videos_most_likes_and_stays_on_
     assert_eq!(result.traces[2].tool_name, "browser_eval_js");
     assert_eq!(result.traces[3].tool_name, "browser_open_url");
 
-    // Verify the REAL Chrome browser is currently staying on vid6 (482,100 likes), NOT vid11 (999,999 likes)!
     let final_page = browser.get_page_summary().await.unwrap();
     assert!(
         final_page.url.ends_with("/watch?v=vid6"),
@@ -294,6 +296,192 @@ async fn real_cdp_browser_solves_first_9_youtube_videos_most_likes_and_stays_on_
         final_page.url
     );
     assert!(final_page.title.contains("OpenClaw Multi-Agent Demo"));
+}
+
+#[tokio::test]
+async fn real_chrome_auto_accepts_german_shadow_dom_cookie_banner() {
+    if CdpBrowser::find_browser_executable().is_none() {
+        eprintln!("Skipping live CDP cookie test: no Chrome/Edge binary installed");
+        return;
+    }
+
+    let port = spawn_http_server(|_path, _body| {
+        let html = r#"<!doctype html><html><head><title>German News</title></head><body>
+        <div id="cmp-host"></div>
+        <main id="article" style="display:none"><h1>Echter Artikel sichtbar nach Cookie-Akzeptanz</h1></main>
+        <script>
+            const host = document.getElementById('cmp-host');
+            const shadow = host.attachShadow({ mode: 'open' });
+            shadow.innerHTML = `
+                <div style="padding:20px;background:#222;color:#fff">
+                    <p>Bevor Sie weitergehen, akzeptieren Sie bitte Cookies.</p>
+                    <button id="btn-accept" style="width:160px;height:40px">Alle akzeptieren</button>
+                </div>
+            `;
+            shadow.getElementById('btn-accept').addEventListener('click', () => {
+                host.remove();
+                document.getElementById('article').style.display = 'block';
+            });
+        </script>
+        </body></html>"#;
+        ("text/html; charset=utf-8".into(), html.into())
+    })
+    .await;
+
+    let tmp = tempdir().unwrap();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let cdp_port = l.local_addr().unwrap().port();
+    drop(l);
+
+    let browser = CdpBrowser::new(tmp.path().join("chrome-cookie-profile"), cdp_port, true);
+    let summary = browser
+        .open_url(&format!("http://127.0.0.1:{}/", port))
+        .await
+        .unwrap();
+
+    assert!(
+        summary.cookies_auto_accepted,
+        "Expected German Shadow-DOM 'Alle akzeptieren' button to be auto-accepted"
+    );
+    assert!(
+        summary.text_preview.contains("Echter Artikel sichtbar"),
+        "Expected main article to become visible after cookie acceptance, got: {}",
+        summary.text_preview
+    );
+}
+
+#[tokio::test]
+async fn anti_give_up_loop_nudges_model_and_preserves_conversation_history() {
+    let saw_history = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_history_clone = saw_history.clone();
+    let step_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sc = step_counter.clone();
+
+    let ollama_port = spawn_http_server(move |path, body| {
+        if path == "/api/version" {
+            return ("application/json".into(), r#"{"version":"0.9.4"}"#.into());
+        }
+        if path == "/api/tags" {
+            return ("application/json".into(), r#"{"models":[{"name":"qwen3.5:9b"}]}"#.into());
+        }
+        if path == "/api/ps" {
+            return ("application/json".into(), r#"{"models":[]}"#.into());
+        }
+        if path == "/api/chat" {
+            let parsed: Value = serde_json::from_str(&body).unwrap_or_default();
+            if let Some(msgs) = parsed["messages"].as_array() {
+                if msgs
+                    .iter()
+                    .any(|m| m["content"].as_str().unwrap_or("").contains("Open discord send SMT"))
+                {
+                    saw_history_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let step = sc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let resp = match step {
+                // Step 0: Simulate passive refusal (like v0.2.0 bug!) -> Anti-Give-Up loop MUST nudge!
+                0 => json!({
+                    "model": "qwen3.5:9b",
+                    "done": true,
+                    "message": {
+                        "role": "assistant",
+                        "content": "None of the provided tools can directly open the Discord installed Windows app."
+                    }
+                }),
+                // Step 1: After nudge, model actually calls desktop_launch_app("Discord")
+                1 => json!({
+                    "model": "qwen3.5:9b",
+                    "done": true,
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "desktop_launch_app",
+                                "arguments": { "app_name": "Discord" }
+                            }
+                        }]
+                    }
+                }),
+                // Step 2: Model uses Ctrl+K Quick Switcher
+                2 => json!({
+                    "model": "qwen3.5:9b",
+                    "done": true,
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "desktop_hotkey",
+                                "arguments": { "keys": "Ctrl+K" }
+                            }
+                        }]
+                    }
+                }),
+                _ => json!({
+                    "model": "qwen3.5:9b",
+                    "done": true,
+                    "message": {
+                        "role": "assistant",
+                        "content": "Opened Discord and jumped to SMT via Ctrl+K."
+                    }
+                }),
+            };
+            return ("application/json".into(), resp.to_string());
+        }
+        ("text/plain".into(), "404".into())
+    })
+    .await;
+
+    let tmp = tempdir().unwrap();
+    let ctx = AgentRuntimeContext {
+        user_data_dir: tmp.path().join("appdata"),
+        browser: CdpBrowser::new(tmp.path().join("p"), 19333, true),
+        guard: SecurityGuard::new(),
+        vault: Arc::new(EphemeralVault::new()),
+        control: RunControl::default(),
+    };
+
+    let result = execute_agent_turn(
+        &ctx,
+        AgentRunRequest {
+            chat_id: "discord-history-test".into(),
+            prompt: "I give you permission".into(),
+            history: vec![
+                ChatHistoryMessage {
+                    role: "user".into(),
+                    content: "Open discord send SMT a happy birthday message".into(),
+                },
+                ChatHistoryMessage {
+                    role: "assistant".into(),
+                    content: "Please confirm you want me to send that message.".into(),
+                },
+            ],
+            model: "qwen3.5:9b".into(),
+            ollama_base_url: format!("http://127.0.0.1:{}", ollama_port),
+            keep_alive: "5m".into(),
+            memory_context: String::new(),
+            dry_run: false,
+            max_steps: 8,
+        },
+        |_| {},
+    )
+    .await;
+
+    assert!(result.ok);
+    assert!(
+        saw_history.load(std::sync::atomic::Ordering::SeqCst),
+        "Expected previous chat history to be sent to Ollama"
+    );
+    assert!(
+        result.traces.iter().any(|t| t.tool_name == "noda_recovery_loop"),
+        "Expected Anti-Give-Up nudge trace when model passively refused"
+    );
+    assert!(
+        result.traces.iter().any(|t| t.tool_name == "desktop_launch_app"),
+        "Expected model to invoke desktop_launch_app after recovery nudge"
+    );
+    assert!(result.reply.contains("Opened Discord"));
 }
 
 #[tokio::test]
@@ -312,6 +500,7 @@ async fn agent_never_fakes_success_when_ollama_is_offline() {
         AgentRunRequest {
             chat_id: "offline-test".into(),
             prompt: "Open YouTube".into(),
+            history: vec![],
             model: "qwen3.5:9b".into(),
             ollama_base_url: "http://127.0.0.1:19999".into(),
             keep_alive: "5m".into(),

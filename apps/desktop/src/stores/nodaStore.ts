@@ -164,7 +164,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
     openClawGatewayUrl: "ws://127.0.0.1:18789",
     openClawVersion: "2026.12.15",
     ollamaVersion: "detecting...",
-    nodaVersion: "0.2.0",
+    nodaVersion: "0.3.0",
     safeModeActive: false,
     telegram: {
       connected: false,
@@ -517,10 +517,18 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
       },
     }));
 
+    const priorMessages = (
+      state.chats.find((c) => c.id === chatId)?.messages ?? []
+    )
+      .filter((m) => m.role === "user" || m.role === "assistant")
+      .slice(-10)
+      .map((m) => ({ role: m.role, content: m.content }));
+
     try {
       const result = await nodaBridge.executeAgentPrompt({
         chat_id: chatId,
         prompt: trimmed,
+        history: priorMessages,
         model: chosenModel,
         ollama_base_url: state.settings.ollamaBaseUrl,
         keep_alive: keepAlive,

@@ -44,6 +44,7 @@ export interface PullProgressEvent {
 export interface AgentRunRequest {
   chat_id: string;
   prompt: string;
+  history: Array<{ role: string; content: string }>;
   model: string;
   ollama_base_url: string;
   keep_alive: string;
