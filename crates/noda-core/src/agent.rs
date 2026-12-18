@@ -357,7 +357,6 @@ where
     let tools = build_tool_definitions();
     let max_steps = req.max_steps.clamp(1, 25);
     let mut recovery = StepRecoveryController::new(5);
-    let replay_store = ReplayStore::open(&ctx.user_data_dir).ok();
 
     for step_idx in 1..=max_steps {
         // Cooperative Pause (Escape) & Abort (Kill-Switch) check
@@ -439,7 +438,6 @@ where
 
             let exec_outcome = execute_single_tool(
                 ctx,
-                replay_store.as_ref(),
                 &trace_id,
                 &call,
                 req.dry_run,
@@ -481,7 +479,8 @@ where
                 status: status_str,
                 created_at: Utc::now(),
             };
-            if let Some(store) = &replay_store {
+            // Open & drop SQLite ReplayStore strictly synchronously (never held across .await)
+            if let Ok(store) = ReplayStore::open(&ctx.user_data_dir) {
                 let _ = store.record_trace(&tr);
             }
             on_trace(tr.clone());
@@ -520,7 +519,6 @@ enum ToolExecError {
 
 async fn execute_single_tool(
     ctx: &AgentRuntimeContext,
-    replay_store: Option<&ReplayStore>,
     trace_id: &str,
     call: &OllamaToolCall,
     dry_run: bool,
@@ -602,7 +600,6 @@ async fn execute_single_tool(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| ToolExecError::Failed("Missing `command`".into()))?;
 
-            // Hard Security Guard check
             let dec = ctx.guard.evaluate(&GuardAction::ShellCommand {
                 command: command.to_string(),
                 elevated: false,
@@ -670,7 +667,7 @@ async fn execute_single_tool(
                         .unwrap_or_else(|| "Blocked by Noda Hard Security Guard.".into()),
                 ));
             }
-            if let Some(store) = replay_store {
+            if let Ok(store) = ReplayStore::open(&ctx.user_data_dir) {
                 let snap = store
                     .snapshot_and_apply_write(trace_id, path, content)
                     .map_err(|e| ToolExecError::Failed(e.to_string()))?;
@@ -712,7 +709,10 @@ async fn execute_single_tool(
                 .map_err(|e| ToolExecError::Failed(e.to_string()))?;
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
-            let isolated = isolate_untrusted_content(&verdict.normalized_url, &body.chars().take(8000).collect::<String>());
+            let isolated = isolate_untrusted_content(
+                &verdict.normalized_url,
+                &body.chars().take(8000).collect::<String>(),
+            );
             Ok(json!({
                 "status": status,
                 "url": verdict.normalized_url,
@@ -721,5 +721,20 @@ async fn execute_single_tool(
             }))
         }
         other => Err(ToolExecError::Failed(format!("Unknown tool '{}'", other))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send_future<F: std::future::Future + Send>(_: F) {}
+
+    #[test]
+    fn execute_agent_turn_future_is_send_for_tauri_commands() {
+        // Compile-time proof that execute_agent_turn satisfies Tauri's `Future + Send` requirement
+        let _check = |ctx: &'static AgentRuntimeContext, req: AgentRunRequest| {
+            assert_send_future(execute_agent_turn(ctx, req, |_| {}));
+        };
     }
 }
