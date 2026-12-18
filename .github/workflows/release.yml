@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
 
 permissions:
   contents: write
@@ -13,10 +19,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: dtolnay/rust-toolchain@stable
+
       - uses: pnpm/action-setup@v4
         with:
-          version: 10
+          version: 12
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -24,7 +33,7 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install
 
-      - name: Run license audit & generate THIRD_PARTY_LICENSES.md
+      - name: Run strict license audit & generate THIRD_PARTY_LICENSES.md
         run: node scripts/audit-licenses.mjs
 
       - name: Run all Rust & TypeScript tests
@@ -33,27 +42,58 @@ jobs:
           pnpm -r typecheck
           pnpm -r test
 
-      - name: Build Noda Elevated Execution Worker
+      - name: Build Noda Elevated Execution Worker (Windows Release)
         run: cargo build --release -p noda-elevated
 
-      - name: Stage OpenClaw sidecar manifest (compat.json pinned)
+      - name: Stage bundled Windows resources (Elevated Worker, NSIS scripts, OpenClaw plugin, Licenses)
         run: node scripts/prepare-sidecar.mjs
 
-      - name: Build Noda 1-Click Windows NSIS Installer & Updater Artifacts
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: "Noda ${{ github.ref_name }}"
-          releaseBody: |
-            ## Noda ${{ github.ref_name }} (Windows 1-Click Installer)
+      - name: Build Noda Desktop UI & 1-Click Windows NSIS Installer
+        working-directory: apps/desktop
+        run: pnpm dlx @tauri-apps/cli@^2 build --bundles nsis
 
-            - **Powered by OpenClaw** (compatibility-gated via `compat.json`) & **Ollama**
-            - Strict user-data separation in `%APPDATA%\Noda` (updates preserve 100% of chats, Dots, memory, skills, and schedules)
-            - Includes full audited `THIRD_PARTY_LICENSES.md` (100% permissive MIT/Apache-2.0/BSD/ISC/Zlib stack)
-          releaseDraft: false
+      - name: Prepare Release Artifacts & Checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          $nsisExe = Get-ChildItem -Path "apps/desktop/src-tauri/target/release/bundle/nsis" -Filter "*.exe" | Select-Object -First 1
+          if (-not $nsisExe) {
+            throw "NSIS installer .exe not found!"
+          }
+          Copy-Item $nsisExe.FullName "release-artifacts/Noda-Setup.exe"
+          Copy-Item $nsisExe.FullName "release-artifacts/$($nsisExe.Name)"
+          Copy-Item "THIRD_PARTY_LICENSES.md" "release-artifacts/THIRD_PARTY_LICENSES.md"
+          Copy-Item "compat.json" "release-artifacts/compat.json"
+
+          $hashes = Get-ChildItem "release-artifacts" -File | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          }
+          $hashes | Set-Content -Path "release-artifacts/SHA256SUMS.txt" -Encoding UTF8
+          Get-ChildItem "release-artifacts"
+
+      - name: Publish GitHub Release with Noda-Setup.exe
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: "Noda ${{ inputs.tag || github.ref_name }} — Windows 1-Click Installer"
+          draft: false
           prerelease: false
+          files: |
+            release-artifacts/Noda-Setup.exe
+            release-artifacts/Noda_*_x64-setup.exe
+            release-artifacts/THIRD_PARTY_LICENSES.md
+            release-artifacts/compat.json
+            release-artifacts/SHA256SUMS.txt
+          body: |
+            ## Noda ${{ inputs.tag || github.ref_name }} — Local-First Windows AI Desktop Agent
+
+            **Download [`Noda-Setup.exe`](https://github.com/colin515/Noda/releases/download/${{ inputs.tag || github.ref_name }}/Noda-Setup.exe)** for 1-click Windows installation.
+
+            ### What's Inside the 1-Click Installer
+            - **Zero-Terminal Setup:** Silently installs & configures **Ollama**, private portable **Node.js 24 LTS**, pinned **OpenClaw** (`v2026.12.15`, compatibility-gated via `compat.json`), `@noda/openclaw-plugin`, and the elevated **`NodaElevatedWorker`** Windows Scheduled Task (Highest Privileges).
+            - **ChatGPT-Style Desktop UI & Floating Bottom-Right Mini-HUD:** Full OpenClaw parity (Dots, parallel sub-agents, empty Skill Builder + Dry-Run Preview, Live-Trace & 1-click File Rollback, Visual Cron UI, Telegram Manual + "Do It For Me" BotFather setup + Anti-Spam Live-View).
+            - **Smart VRAM/RAM Slot Guard & Hardware Benchmark:** 3 switchable Resource Profiles (*Heavy Apps / 3D*, *Balanced*, *Agent-Max / AFK*) with Ollama shared-weight VRAM efficiency.
+            - **Unbypassable Hard Security Guard & Ephemeral Login/2FA Vault (`zeroize`):** Enforced outside the LLM across compiled Rust host code, OpenClaw plugin hooks, and the elevated worker.
+            - **Strict User-Data Separation:** All personal data is stored in `%APPDATA%\Noda` so future updates never wipe your chats, Dots, memory, skills, or schedules.
+            - **100% Permissive Licensing (MIT):** Powered by OpenClaw (MIT) & Ollama (MIT). Full audited inventory attached in `THIRD_PARTY_LICENSES.md`.

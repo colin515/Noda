@@ -14,6 +14,7 @@ apps/desktop/src-tauri/gen/
 
 # Sidecar staging & installer outputs
 staging/
+apps/desktop/src-tauri/resources/
 *.exe
 *.msi
 *.sig

@@ -7,7 +7,7 @@ use noda_core::updater::{evaluate_openclaw_update, CompatManifest, OpenClawUpdat
 use noda_core::vault::{EphemeralVault, SecretKind, TargetBinding};
 use noda_core::watchdog::{WatchdogManager, WatchdogState};
 use noda_win32::telemetry::{collect_hardware_spec, collect_live_telemetry};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State};
 
@@ -30,6 +30,29 @@ struct VaultStoreResult {
 struct BackupExportResult {
     filename: String,
     json: String,
+}
+
+#[derive(Serialize)]
+struct GithubReleaseInfo {
+    current_version: String,
+    latest_tag: String,
+    update_available: bool,
+    download_url: String,
+    release_url: String,
+}
+
+#[derive(Deserialize)]
+struct GithubApiRelease {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    assets: Vec<GithubApiAsset>,
+}
+
+#[derive(Deserialize)]
+struct GithubApiAsset {
+    name: String,
+    browser_download_url: String,
 }
 
 #[tauri::command]
@@ -95,7 +118,6 @@ fn store_ephemeral_secret(
 
 #[tauri::command]
 fn trigger_kill_switch(app: tauri::AppHandle, state: State<'_, NodaHostState>) -> usize {
-    // Immediately wipe all active ephemeral RAM credentials and notify Mini-HUD & Main windows
     let wiped = state.vault.wipe_all();
     let _ = app.emit("noda://kill-switch", ());
     wiped
@@ -109,6 +131,63 @@ fn export_local_backup(state: State<'_, NodaHostState>) -> Result<BackupExportRe
     let bundle = export_user_backup(&state.paths, &dest).map_err(|e| e.to_string())?;
     let json = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
     Ok(BackupExportResult { filename, json })
+}
+
+#[tauri::command]
+async fn check_noda_github_release() -> Result<GithubReleaseInfo, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let client = reqwest::Client::builder()
+        .user_agent("Noda-Desktop-Updater/0.1.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get("https://api.github.com/repos/colin515/Noda/releases/latest")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub Releases API returned HTTP {}", resp.status()));
+    }
+    let rel: GithubApiRelease = resp.json().await.map_err(|e| e.to_string())?;
+    let latest_clean = rel.tag_name.trim_start_matches('v').to_string();
+    let download_url = rel
+        .assets
+        .iter()
+        .find(|a| a.name.to_lowercase().ends_with(".exe"))
+        .map(|a| a.browser_download_url.clone())
+        .unwrap_or_else(|| rel.html_url.clone());
+
+    Ok(GithubReleaseInfo {
+        update_available: latest_clean != current,
+        current_version: current,
+        latest_tag: rel.tag_name,
+        download_url,
+        release_url: rel.html_url,
+    })
+}
+
+#[tauri::command]
+async fn check_openclaw_compat_online(
+    current_version: String,
+    candidate_version: String,
+) -> Result<OpenClawUpdateCheck, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("Noda-Compat-Checker/0.1.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let manifest: CompatManifest = client
+        .get("https://raw.githubusercontent.com/colin515/Noda/main/compat.json")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(evaluate_openclaw_update(
+        &current_version,
+        &candidate_version,
+        &manifest,
+    ))
 }
 
 #[tauri::command]
@@ -164,7 +243,6 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             run_hardware_benchmark,
             evaluate_security_guard,
@@ -173,6 +251,8 @@ pub fn run() {
             store_ephemeral_secret,
             trigger_kill_switch,
             export_local_backup,
+            check_noda_github_release,
+            check_openclaw_compat_online,
             check_openclaw_compat,
             restore_last_known_good,
         ])

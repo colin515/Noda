@@ -55,9 +55,15 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "resources": ["resources/**/*"],
     "publisher": "Noda Contributors",
     "copyright": "Copyright (c) 2026 Noda Contributors — MIT License (Powered by OpenClaw)",
-    "createUpdaterArtifacts": true,
     "windows": {
       "nsis": {
         "installMode": "perMachine",
@@ -65,15 +71,6 @@
         "license": "../../../installer/nsis/disclaimer.txt",
         "displayLanguageSelector": false
       }
-    }
-  },
-  "plugins": {
-    "updater": {
-      "active": true,
-      "endpoints": [
-        "https://github.com/colin515/Noda/releases/latest/download/latest.json"
-      ],
-      "dialog": false
     }
   }
 }

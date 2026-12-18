@@ -5,7 +5,6 @@
   "windows": ["main", "mini-hud"],
   "permissions": [
     "core:default",
-    "updater:default",
     "global-shortcut:default"
   ]
 }
