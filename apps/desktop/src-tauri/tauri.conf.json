@@ -63,12 +63,13 @@
     ],
     "resources": ["resources/**/*"],
     "publisher": "Noda Contributors",
+    "license": "MIT",
+    "licenseFile": "../../../installer/nsis/disclaimer.txt",
     "copyright": "Copyright (c) 2026 Noda Contributors — MIT License (Powered by OpenClaw)",
     "windows": {
       "nsis": {
         "installMode": "perMachine",
         "installerHooks": "../../../installer/nsis/hooks.nsh",
-        "license": "../../../installer/nsis/disclaimer.txt",
         "displayLanguageSelector": false
       }
     }
