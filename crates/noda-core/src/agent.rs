@@ -1,4 +1,4 @@
-//! Real Multi-Turn Tool-Calling Agent Executor (v0.4.0).
+//! Real Multi-Turn Tool-Calling Agent Executor (v1.0.0).
 //!
 //! Full PC + Browser capabilities for local models (`qwen3.5:9b`, etc.):
 //! - **Step-Isolated Long-Task Engine**: Automatically decomposes long/multi-step requests into
@@ -2449,7 +2449,7 @@ where
             }
             let client = reqwest::Client::builder()
                 .timeout(Duration::from_secs(15))
-                .user_agent("Noda-SafeFetch/0.4.0")
+                .user_agent("Noda-SafeFetch/1.0.0")
                 .build()
                 .map_err(|e| ToolExecError::Failed(e.to_string()))?;
             let resp = client

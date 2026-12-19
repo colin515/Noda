@@ -25,6 +25,10 @@ pub struct DesktopScreenshotResult {
     pub ok: bool,
     pub width: u32,
     pub height: u32,
+    #[serde(default)]
+    pub screen_width: u32,
+    #[serde(default)]
+    pub screen_height: u32,
     pub base64_jpeg: String,
     pub note: String,
 }
@@ -458,6 +462,8 @@ $bmp.Dispose()
         ok: v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false),
         width: v.get("width").and_then(|n| n.as_u64()).unwrap_or(0) as u32,
         height: v.get("height").and_then(|n| n.as_u64()).unwrap_or(0) as u32,
+        screen_width: v.get("screen_w").and_then(|n| n.as_u64()).unwrap_or(1280) as u32,
+        screen_height: v.get("screen_h").and_then(|n| n.as_u64()).unwrap_or(720) as u32,
         base64_jpeg: v
             .get("base64_jpeg")
             .and_then(|s| s.as_str())
@@ -477,6 +483,8 @@ pub fn capture_desktop_screenshot() -> anyhow::Result<DesktopScreenshotResult> {
         ok: true,
         width: 1280,
         height: 720,
+        screen_width: 1280,
+        screen_height: 720,
         base64_jpeg: String::new(),
         note: "Simulated desktop screenshot on non-Windows host.".into(),
     })
@@ -696,6 +704,329 @@ Start-Sleep -Milliseconds 350
 #[cfg(not(target_os = "windows"))]
 pub fn desktop_hotkey(keys: &str) -> anyhow::Result<Value> {
     Ok(json!({ "sent": true, "keys": keys, "sendkeys": hotkey_to_sendkeys(keys), "simulated_non_windows": true }))
+}
+
+/// Move the physical Windows cursor to `(x, y)` (used for remote `/host` trackpad hover during takeover).
+#[cfg(target_os = "windows")]
+pub fn desktop_move_mouse(x: i32, y: i32) -> anyhow::Result<Value> {
+    let script = format!(
+        r#"
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class NodaMove {{
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+}}
+"@
+[NodaMove]::SetCursorPos({x}, {y}) | Out-Null
+[PSCustomObject]@{{ moved = $true; x = {x}; y = {y} }} | ConvertTo-Json -Compress
+"#
+    );
+    let out = run_powershell(&script)?;
+    Ok(serde_json::from_str(&out).unwrap_or_else(|_| json!({ "moved": true, "x": x, "y": y })))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn desktop_move_mouse(x: i32, y: i32) -> anyhow::Result<Value> {
+    Ok(json!({ "moved": true, "x": x, "y": y, "simulated_non_windows": true }))
+}
+
+/// Scroll vertically using Win32 mouse wheel event (positive = scroll up, negative = scroll down).
+#[cfg(target_os = "windows")]
+pub fn desktop_scroll(delta_y: i32) -> anyhow::Result<Value> {
+    let clamped = delta_y.clamp(-1200, 1200);
+    let script = format!(
+        r#"
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class NodaScroll {{
+    [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, UIntPtr dwExtraInfo);
+}}
+"@
+[NodaScroll]::mouse_event(0x0800, 0, 0, {clamped}, [UIntPtr]::Zero)
+[PSCustomObject]@{{ scrolled = $true; delta_y = {clamped} }} | ConvertTo-Json -Compress
+"#
+    );
+    let out = run_powershell(&script)?;
+    Ok(serde_json::from_str(&out).unwrap_or_else(|_| json!({ "scrolled": true, "delta_y": clamped })))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn desktop_scroll(delta_y: i32) -> anyhow::Result<Value> {
+    Ok(json!({ "scrolled": true, "delta_y": delta_y.clamp(-1200, 1200), "simulated_non_windows": true }))
+}
+
+/// Read the active tab summary from the user's REAL private Google Chrome window via Windows UI Automation
+/// (never touches `Login Data`, `Local State`, or any separate profile!).
+#[cfg(target_os = "windows")]
+pub fn browser_uia_page_summary() -> anyhow::Result<Value> {
+    let _ = focus_window("Chrome");
+    let script = r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class NodaChromeFg {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
+$hwnd = [NodaChromeFg]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) {
+    [PSCustomObject]@{ ok = $false; url = ""; title = ""; buttons = @(); text_preview = "" } | ConvertTo-Json -Compress
+    exit 0
+}
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$url = ""
+$buttons = New-Object System.Collections.Generic.List[string]
+$texts = New-Object System.Collections.Generic.List[string]
+foreach ($el in $all) {
+    try {
+        $ctrl = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        $name = ($el.Current.Name | Out-String).Trim()
+        if ($ctrl -eq 'Edit' -and -not $url) {
+            if ($name -match 'Address|Adresse|search|Suche|URL') {
+                $vp = $null
+                if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+                    $val = $vp.Current.Value
+                    if ($val) { $url = $val }
+                }
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        if ($ctrl -in @('Button','Hyperlink','MenuItem','TabItem') -and $buttons.Count -lt 24) {
+            $buttons.Add($name.Substring(0, [Math]::Min(80, $name.Length)))
+        }
+        if ($ctrl -in @('Text','Document','Hyperlink') -and $texts.Count -lt 45) {
+            $texts.Add($name.Substring(0, [Math]::Min(120, $name.Length)))
+        }
+    } catch {}
+}
+$title = $root.Current.Name
+[PSCustomObject]@{
+    ok = $true
+    url = if ($url -and -not $url.StartsWith('http')) { "https://$url" } else { $url }
+    title = $title
+    buttons = @($buttons)
+    text_preview = ($texts -join ' | ')
+} | ConvertTo-Json -Depth 4 -Compress
+"#;
+    let out = run_powershell(script)?;
+    Ok(serde_json::from_str(&out).unwrap_or_else(|_| json!({ "ok": false, "url": "", "title": "", "buttons": [], "text_preview": "" })))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn browser_uia_page_summary() -> anyhow::Result<Value> {
+    Ok(json!({
+        "ok": true,
+        "url": "",
+        "title": "Google Chrome (Simulated Real Profile)",
+        "buttons": [],
+        "text_preview": "Real private Chrome UIA mode on non-Windows host."
+    }))
+}
+
+/// Click German/English cookie consent buttons directly inside the user's real private Chrome window via UIA.
+#[cfg(target_os = "windows")]
+pub fn browser_uia_accept_cookies(restore_user_cursor: bool) -> anyhow::Result<Value> {
+    let _ = focus_window("Chrome");
+    let script = r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class NodaCookieFg {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
+$hwnd = [NodaCookieFg]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) {
+    [PSCustomObject]@{ accepted = $false } | ConvertTo-Json -Compress
+    exit 0
+}
+$acceptTokens = @(
+    'alle akzeptieren','accept all','alle cookies akzeptieren','accept all cookies',
+    'akzeptieren','zustimmen','einverstanden','allow all','allow all cookies','i agree',
+    'alles akzeptieren','ja, ich stimme zu','ich stimme zu','accept & continue','agree & continue'
+)
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+foreach ($el in $all) {
+    try {
+        $ctrl = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        if ($ctrl -notin @('Button','Hyperlink','Text')) { continue }
+        $name = ($el.Current.Name | Out-String).Trim()
+        if ([string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 55) { continue }
+        $lower = $name.ToLower()
+        $rect = $el.Current.BoundingRectangle
+        if ($rect.IsEmpty -or $rect.Width -lt 10 -or $rect.Height -lt 10) { continue }
+        $matched = $false
+        foreach ($tok in $acceptTokens) {
+            if ($lower -eq $tok -or $lower.Contains('alle akzeptieren') -or $lower.Contains('accept all')) {
+                $matched = $true; break
+            }
+        }
+        if ($matched) {
+            $cx = [int]($rect.X + $rect.Width / 2)
+            $cy = [int]($rect.Y + $rect.Height / 2)
+            [PSCustomObject]@{ found = $true; text = $name; x = $cx; y = $cy } | ConvertTo-Json -Compress
+            exit 0
+        }
+    } catch {}
+}
+[PSCustomObject]@{ found = $false } | ConvertTo-Json -Compress
+"#;
+    let out = run_powershell(script)?;
+    let v: Value = serde_json::from_str(&out).unwrap_or_else(|_| json!({ "found": false }));
+    if v.get("found").and_then(|b| b.as_bool()) == Some(true) {
+        let x = v.get("x").and_then(|n| n.as_i64()).unwrap_or(0) as i32;
+        let y = v.get("y").and_then(|n| n.as_i64()).unwrap_or(0) as i32;
+        let _ = desktop_click(x, y, false, false, restore_user_cursor);
+        return Ok(json!({ "accepted": true, "matched": "uia", "text": v.get("text").cloned().unwrap_or(Value::Null), "x": x, "y": y }));
+    }
+    Ok(json!({ "accepted": false, "mode": "real_private_chrome_uia" }))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn browser_uia_accept_cookies(_restore_user_cursor: bool) -> anyhow::Result<Value> {
+    Ok(json!({ "accepted": false, "simulated_non_windows": true }))
+}
+
+/// Click a link, button, or tab matching `target` text inside the user's real private Chrome window via UIA.
+#[cfg(target_os = "windows")]
+pub fn browser_uia_click(target: &str, restore_user_cursor: bool) -> anyhow::Result<Value> {
+    let _ = focus_window("Chrome");
+    let t_json = serde_json::to_string(target.trim())?;
+    let script = format!(
+        r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class NodaClickFg {{
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}}
+"@
+$hwnd = [NodaClickFg]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) {{
+    [PSCustomObject]@{{ clicked = $false; error = "No active Chrome window" }} | ConvertTo-Json -Compress
+    exit 0
+}}
+$needle = ({t_json}).ToLower()
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+foreach ($el in $all) {{
+    try {{
+        $ctrl = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        if ($ctrl -notin @('Button','Hyperlink','TabItem','ListItem','MenuItem','Text')) {{ continue }}
+        $name = ($el.Current.Name | Out-String).Trim()
+        if ([string]::IsNullOrWhiteSpace($name)) {{ continue }}
+        $rect = $el.Current.BoundingRectangle
+        if ($rect.IsEmpty -or $rect.Width -lt 6 -or $rect.Height -lt 6) {{ continue }}
+        if ($name.ToLower().Contains($needle)) {{
+            $cx = [int]($rect.X + $rect.Width / 2)
+            $cy = [int]($rect.Y + $rect.Height / 2)
+            [PSCustomObject]@{{ found = $true; text = $name; x = $cx; y = $cy; type = $ctrl }} | ConvertTo-Json -Compress
+            exit 0
+        }}
+    }} catch {{}}
+}}
+[PSCustomObject]@{{ found = $false; error = "Element matching '$needle' not found in Chrome UIA tree" }} | ConvertTo-Json -Compress
+"#
+    );
+    let out = run_powershell(&script)?;
+    let v: Value = serde_json::from_str(&out).unwrap_or_else(|_| json!({ "found": false }));
+    if v.get("found").and_then(|b| b.as_bool()) == Some(true) {
+        let x = v.get("x").and_then(|n| n.as_i64()).unwrap_or(0) as i32;
+        let y = v.get("y").and_then(|n| n.as_i64()).unwrap_or(0) as i32;
+        let _ = desktop_click(x, y, false, false, restore_user_cursor);
+        return Ok(json!({ "clicked": true, "mode": "real_private_chrome_uia", "text": v.get("text").cloned().unwrap_or(Value::Null), "x": x, "y": y }));
+    }
+    Ok(json!({ "clicked": false, "mode": "real_private_chrome_uia", "error": v.get("error").cloned().unwrap_or(json!("Element not found")) }))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn browser_uia_click(target: &str, _restore_user_cursor: bool) -> anyhow::Result<Value> {
+    Ok(json!({ "clicked": true, "target": target, "simulated_non_windows": true }))
+}
+
+/// Focus an input field matching `selector` inside real private Chrome via UIA and type `text`.
+#[cfg(target_os = "windows")]
+pub fn browser_uia_type(
+    selector: &str,
+    text: &str,
+    press_enter: bool,
+    restore_user_cursor: bool,
+) -> anyhow::Result<Value> {
+    let _ = focus_window("Chrome");
+    let s_json = serde_json::to_string(selector.trim())?;
+    let script = format!(
+        r#"
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class NodaTypeFg {{
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}}
+"@
+$hwnd = [NodaTypeFg]::GetForegroundWindow()
+if ($hwnd -eq [IntPtr]::Zero) {{
+    [PSCustomObject]@{{ found = $false }} | ConvertTo-Json -Compress
+    exit 0
+}}
+$needle = ({s_json}).ToLower()
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+$all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$fallback = $null
+foreach ($el in $all) {{
+    try {{
+        $ctrl = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        if ($ctrl -notin @('Edit','ComboBox','Document')) {{ continue }}
+        $name = ($el.Current.Name | Out-String).Trim()
+        $rect = $el.Current.BoundingRectangle
+        if ($rect.IsEmpty -or $rect.Width -lt 10 -or $rect.Height -lt 10) {{ continue }}
+        $cx = [int]($rect.X + $rect.Width / 2)
+        $cy = [int]($rect.Y + $rect.Height / 2)
+        if ($needle -and $name.ToLower().Contains($needle)) {{
+            [PSCustomObject]@{{ found = $true; x = $cx; y = $cy; name = $name }} | ConvertTo-Json -Compress
+            exit 0
+        }}
+        if (-not $fallback -and $ctrl -eq 'Edit') {{
+            $fallback = [PSCustomObject]@{{ found = $true; x = $cx; y = $cy; name = $name }}
+        }}
+    }} catch {{}}
+}}
+if ($fallback) {{
+    $fallback | ConvertTo-Json -Compress
+}} else {{
+    [PSCustomObject]@{{ found = $false }} | ConvertTo-Json -Compress
+}}
+"#
+    );
+    let out = run_powershell(&script)?;
+    let v: Value = serde_json::from_str(&out).unwrap_or_else(|_| json!({ "found": false }));
+    if v.get("found").and_then(|b| b.as_bool()) == Some(true) {
+        let x = v.get("x").and_then(|n| n.as_i64()).unwrap_or(0) as i32;
+        let y = v.get("y").and_then(|n| n.as_i64()).unwrap_or(0) as i32;
+        let _ = desktop_click(x, y, false, false, restore_user_cursor);
+    }
+    desktop_type(text, press_enter)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn browser_uia_type(
+    _selector: &str,
+    text: &str,
+    press_enter: bool,
+    _restore_user_cursor: bool,
+) -> anyhow::Result<Value> {
+    desktop_type(text, press_enter)
 }
 
 #[cfg(test)]

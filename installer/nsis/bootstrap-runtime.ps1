@@ -145,7 +145,17 @@ if (-not (Test-Path $OpenClawCfg)) {
     Write-Log "Initialized %APPDATA%\Noda\openclaw.json (native Ollama endpoint, empty skill base)."
 }
 
-# 7. Register Noda Elevated Worker Scheduled Task (Highest Privileges)
+# 7. Explicitly verify existing user settings & Telegram setup are strictly preserved across upgrades
+$TgSecret = Join-Path $UserDataDir "telegram.secret.json"
+if (Test-Path $TgSecret) {
+    Write-Log "Preserving existing Telegram Bot configuration (%APPDATA%\Noda\telegram.secret.json) untouched."
+}
+$SettingsCfg = Join-Path $UserDataDir "settings.json"
+if (Test-Path $SettingsCfg) {
+    Write-Log "Preserving existing Noda settings (%APPDATA%\Noda\settings.json) untouched."
+}
+
+# 8. Register Noda Elevated Worker Scheduled Task (Highest Privileges)
 $RegisterScript = Join-Path $InstallDir "resources\installer\register-elevated-task.ps1"
 $WorkerDir = Join-Path $InstallDir "resources"
 if (Test-Path $RegisterScript) {

@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  EyeOff,
   HelpCircle,
   Loader2,
   Pause,
@@ -123,6 +124,14 @@ export const FloatingMiniHud: React.FC<FloatingMiniHudProps> = ({ standalone = f
     }
   };
 
+  const handleHide = () => {
+    if (standalone) {
+      void nodaBridge.hideMiniHud();
+    } else {
+      store.hideMiniHud();
+    }
+  };
+
   const statusColor =
     hud.status === "paused"
       ? "bg-amber-400"
@@ -177,13 +186,20 @@ export const FloatingMiniHud: React.FC<FloatingMiniHudProps> = ({ standalone = f
                   </span>
                 )}
               </div>
-              <div className="text-[10px] text-zinc-400 truncate max-w-[165px]">
+              <div className="text-[10px] text-zinc-400 truncate max-w-[140px]">
                 {hud.current_step_label || `Press ${hud.pause_hotkey} to pause`}
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={handleHide}
+              className="p-1.5 rounded-lg bg-white/10 text-zinc-200 hover:bg-white/20 transition"
+              title="Hide overlay while Noda keeps controlling PC (restore from System Tray)"
+            >
+              <EyeOff className="w-3.5 h-3.5" />
+            </button>
             {standalone && (
               <button
                 onClick={() => void nodaBridge.focusMainWindow()}

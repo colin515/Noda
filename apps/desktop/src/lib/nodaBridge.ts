@@ -7,6 +7,7 @@ import type {
   ExecutionPlanStep,
   GuardDecision,
   HudStateSnapshot,
+  LanHostStatus,
   PromptPlan,
   ResourceProfile,
   SlotStatusSnapshot,
@@ -64,6 +65,7 @@ export interface AgentRunOptions {
   pauseHotkey?: string;
   showVirtualPointer?: boolean;
   showBorderGlow?: boolean;
+  showMiniHud?: boolean;
   notifyOnComplete?: boolean;
 }
 
@@ -178,6 +180,7 @@ export const nodaBridge = {
         pauseHotkey: opts?.pauseHotkey ?? "Escape",
         showVirtualPointer: opts?.showVirtualPointer ?? true,
         showBorderGlow: opts?.showBorderGlow ?? true,
+        showMiniHud: opts?.showMiniHud ?? true,
         notifyOnComplete: opts?.notifyOnComplete ?? true,
       },
       async () => {
@@ -277,6 +280,54 @@ export const nodaBridge = {
 
   async focusMainWindow(): Promise<void> {
     await invokeOrFallback("focus_main_window", {}, () => undefined);
+  },
+
+  async hideMiniHud(): Promise<void> {
+    await invokeOrFallback("hide_mini_hud", {}, () => undefined);
+  },
+
+  async showMiniHud(): Promise<void> {
+    await invokeOrFallback("show_mini_hud", {}, () => undefined);
+  },
+
+  async setBrowserProfileMode(useIsolated: boolean): Promise<void> {
+    await invokeOrFallback("set_browser_profile_mode", { useIsolated }, () => undefined);
+  },
+
+  async startLanHost(port?: number): Promise<LanHostStatus> {
+    return invokeOrFallback("start_lan_host", { port: port ?? 18890 }, () => ({
+      running: false,
+      port: port ?? 18890,
+      urls: [],
+      primary_url: "",
+      viewer_count: 0,
+      user_takeover: false,
+      error: "LAN Host requires the Noda Windows desktop app.",
+    }));
+  },
+
+  async stopLanHost(): Promise<LanHostStatus> {
+    return invokeOrFallback("stop_lan_host", {}, () => ({
+      running: false,
+      port: 18890,
+      urls: [],
+      primary_url: "",
+      viewer_count: 0,
+      user_takeover: false,
+      error: null,
+    }));
+  },
+
+  async getLanHostStatus(): Promise<LanHostStatus> {
+    return invokeOrFallback("get_lan_host_status", {}, () => ({
+      running: false,
+      port: 18890,
+      urls: [],
+      primary_url: "",
+      viewer_count: 0,
+      user_takeover: false,
+      error: null,
+    }));
   },
 
   async saveAppSettings(settingsJson: string): Promise<void> {
@@ -652,7 +703,7 @@ export const nodaBridge = {
       json: JSON.stringify(
         {
           exported_at: new Date().toISOString(),
-          noda_version: "0.4.0",
+          noda_version: "1.0.0",
           excludes_secrets: true,
           note: "Exported from %APPDATA%\\Noda with all ephemeral secrets & tokens excluded.",
         },

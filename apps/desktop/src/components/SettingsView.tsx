@@ -205,6 +205,32 @@ export const SettingsView: React.FC = () => {
           </label>
           <label className="flex items-center justify-between gap-4 text-xs py-1 cursor-pointer">
             <div>
+              <div className="font-medium">Show bottom-right Live Mini-HUD while controlling PC</div>
+              <div className="text-[11px] text-[var(--noda-muted)]">
+                Turn off to keep the bottom-right overlay hidden while Noda works. You can also click the Hide icon on the HUD anytime or restore it from the System Tray.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.showMiniHudWhileControlling}
+              onChange={(e) => updateSettings({ showMiniHudWhileControlling: e.target.checked })}
+            />
+          </label>
+          <label className="flex items-center justify-between gap-4 text-xs py-1 cursor-pointer">
+            <div>
+              <div className="font-medium">Use separate isolated Chrome debug profile (Advanced)</div>
+              <div className="text-[11px] text-[var(--noda-muted)]">
+                <strong>OFF by default:</strong> Noda opens your real private Google Chrome with your existing logins, bookmarks, and tabs. Enable only if you want a separate isolated debug profile with raw JS injection.
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={settings.useIsolatedBrowserProfile}
+              onChange={(e) => updateSettings({ useIsolatedBrowserProfile: e.target.checked })}
+            />
+          </label>
+          <label className="flex items-center justify-between gap-4 text-xs py-1 cursor-pointer">
+            <div>
               <div className="font-medium">Windows notification when a task finishes</div>
               <div className="text-[11px] text-[var(--noda-muted)]">
                 Pops up a native desktop notification when Noda finishes a task or needs your input.

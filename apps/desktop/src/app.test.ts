@@ -111,14 +111,23 @@ describe("Noda Desktop Store Core Flows", () => {
     expect(useNodaStore.getState().settings.safeModeActive).toBe(false);
   });
 
-  it("enables v0.4.0 virtual pointer, ignore-mouse, border glow, notifications, and step isolation by default", () => {
+  it("enables v1.0.0 defaults including real private Chrome profile and hideable Mini-HUD", () => {
     const s = useNodaStore.getState().settings;
     expect(s.agentVirtualPointerEnabled).toBe(true);
     expect(s.ignoreUserMouseWhileWorking).toBe(true);
     expect(s.screenBorderGlowEnabled).toBe(true);
     expect(s.taskCompleteNotificationEnabled).toBe(true);
     expect(s.stepIsolatedLongTasks).toBe(true);
-    expect(s.nodaVersion).toBe("0.4.0");
+    expect(s.useIsolatedBrowserProfile).toBe(false);
+    expect(s.showMiniHudWhileControlling).toBe(true);
+    expect(s.nodaVersion).toBe("1.0.0");
+  });
+
+  it("toggles Mini-HUD visibility cleanly via hideMiniHud and showMiniHud", () => {
+    useNodaStore.getState().showMiniHud();
+    expect(useNodaStore.getState().activeRun.miniHudOpen).toBe(true);
+    useNodaStore.getState().hideMiniHud();
+    expect(useNodaStore.getState().activeRun.miniHudOpen).toBe(false);
   });
 
   it("routes mid-task chat submits as live redirects and resolves ask_user questions", async () => {

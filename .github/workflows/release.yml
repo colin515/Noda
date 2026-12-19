@@ -90,10 +90,10 @@ jobs:
 
             **Download [`Noda-Setup.exe`](https://github.com/colin515/Noda/releases/download/${{ inputs.tag || github.ref_name }}/Noda-Setup.exe)** for 1-click Windows installation.
 
-            ### What's Inside the 1-Click Installer
-            - **Zero-Terminal Setup:** Silently installs & configures **Ollama**, private portable **Node.js 24 LTS**, pinned **OpenClaw** (`v2026.12.15`, compatibility-gated via `compat.json`), `@noda/openclaw-plugin`, and the elevated **`NodaElevatedWorker`** Windows Scheduled Task (Highest Privileges).
-            - **ChatGPT-Style Desktop UI & Floating Bottom-Right Mini-HUD:** Full OpenClaw parity (Dots, parallel sub-agents, empty Skill Builder + Dry-Run Preview, Live-Trace & 1-click File Rollback, Visual Cron UI, Telegram Manual + "Do It For Me" BotFather setup + Anti-Spam Live-View).
-            - **Smart VRAM/RAM Slot Guard & Hardware Benchmark:** 3 switchable Resource Profiles (*Heavy Apps / 3D*, *Balanced*, *Agent-Max / AFK*) with Ollama shared-weight VRAM efficiency.
-            - **Unbypassable Hard Security Guard & Ephemeral Login/2FA Vault (`zeroize`):** Enforced outside the LLM across compiled Rust host code, OpenClaw plugin hooks, and the elevated worker.
-            - **Strict User-Data Separation:** All personal data is stored in `%APPDATA%\Noda` so future updates never wipe your chats, Dots, memory, skills, or schedules.
+            ### What's Inside the 1-Click Installer (`v1.0.0` Stable)
+            - **Real Private Google Chrome Profile by Default:** Opens your actual Google Chrome with all your logins, tabs, and bookmarks (isolated debug profile is strictly optional and OFF by default in Settings).
+            - **Zero-Password WLAN Live-View & Remote Control (`/host`):** Run `/host` from Telegram (or Connectors) to spin up a local Wi-Fi live-view server for phones, MacBooks, and desktops — complete with a ChatGPT-style **Take Over Control / Give Back Control** toggle and full mouse/keyboard support.
+            - **Full Non-Blocking Telegram Command Suite + Real Anti-Spam Live-View:** `/help`, `/stop`, `/pause`, `/resume`, `/info`, `/status`, `/screenshot`, `/liveview`, `/host`, `/steer`, `/model`, `/profile`, `/memory`, `/chrome`, `/hud`, `/sendfile` — with fuzzy *"Did you mean?"* suggestions, in-place `editMessageMedia` Live-View updates, `Escape`-to-abort + green border glow on PC runs, and strict Owner User ID allowlist.
+            - **Hideable Bottom-Right Mini-HUD & Dedicated Virtual Pointer:** Hide the Mini-HUD anytime during PC control (restore from tray or Settings), with Ignore-My-Mouse mode, cursor save/restore, green glowing border shade, `ask_user` clarifications, and step-isolated long-task planning.
+            - **Zero-Terminal Setup & Update-Safe User Data:** Silently installs **Ollama**, portable **Node.js 24 LTS**, pinned **OpenClaw** (`v2026.12.15`, `compat.json`-gated), and **`NodaElevatedWorker`**. All chats, settings, and Telegram setup live in `%APPDATA%\Noda` and are strictly preserved across every update.
             - **100% Permissive Licensing (MIT):** Powered by OpenClaw (MIT) & Ollama (MIT). Full audited inventory attached in `THIRD_PARTY_LICENSES.md`.

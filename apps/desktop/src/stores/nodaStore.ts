@@ -145,6 +145,8 @@ interface NodaStoreState {
   deleteMemory: (id: string) => void;
   pauseOrResumeActiveRun: () => Promise<void>;
   abortActiveRun: () => Promise<void>;
+  hideMiniHud: () => void;
+  showMiniHud: () => void;
   sendMiniHudSteering: (text: string) => void;
   requestDemoVaultPrompt: () => void;
   submitVaultSecret: (secret: string) => Promise<void>;
@@ -207,6 +209,8 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
     agentVirtualPointerEnabled: true,
     ignoreUserMouseWhileWorking: true,
     screenBorderGlowEnabled: true,
+    showMiniHudWhileControlling: true,
+    useIsolatedBrowserProfile: false,
     taskCompleteNotificationEnabled: true,
     stepIsolatedLongTasks: true,
     memoryTokenBudget: 600,
@@ -214,7 +218,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
     openClawGatewayUrl: "ws://127.0.0.1:18789",
     openClawVersion: "2026.12.15",
     ollamaVersion: "detecting...",
-    nodaVersion: "0.4.0",
+    nodaVersion: "1.0.0",
     safeModeActive: false,
     telegram: {
       connected: false,
@@ -292,7 +296,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
   },
   updateBanner: {
     nodaUpdateAvailable: false,
-    nodaLatestVersion: "0.4.0",
+    nodaLatestVersion: "1.0.0",
     openClawCompatibleUpdate: null,
     openClawBlockedReason: null,
   },
@@ -315,21 +319,34 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
   hydratePersistedSettings: async () => {
     try {
       const raw = await nodaBridge.loadAppSettings();
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as Partial<NodaSettings>;
-      set((s) => {
-        const merged: NodaSettings = {
-          ...s.settings,
-          ...parsed,
-          nodaVersion: "0.4.0",
-          telegram: { ...s.settings.telegram, ...(parsed.telegram ?? {}) },
-        };
-        if (typeof document !== "undefined") {
-          document.documentElement.classList.toggle("light", merged.theme === "light");
-          document.documentElement.classList.toggle("dark", merged.theme === "dark");
-        }
-        return { settings: merged };
-      });
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<NodaSettings>;
+        let syncedUseIsolated = false;
+        set((s) => {
+          const merged: NodaSettings = {
+            ...s.settings,
+            ...parsed,
+            nodaVersion: "1.0.0",
+            useIsolatedBrowserProfile: Boolean(parsed.useIsolatedBrowserProfile ?? false),
+            showMiniHudWhileControlling: parsed.showMiniHudWhileControlling ?? true,
+            telegram: { ...s.settings.telegram, ...(parsed.telegram ?? {}) },
+          };
+          syncedUseIsolated = merged.useIsolatedBrowserProfile;
+          if (typeof document !== "undefined") {
+            document.documentElement.classList.toggle("light", merged.theme === "light");
+            document.documentElement.classList.toggle("dark", merged.theme === "dark");
+          }
+          return { settings: merged };
+        });
+        void nodaBridge.setBrowserProfileMode(syncedUseIsolated);
+      } else {
+        void nodaBridge.setBrowserProfileMode(get().settings.useIsolatedBrowserProfile);
+      }
+    } catch {
+      // keep defaults on parse error
+    }
+    try {
+      // Always pull Telegram status from update-safe telegram.secret.json even before settings.json exists.
       const tgStatus = await nodaBridge.telegramGetStatus();
       set((s) => ({
         settings: {
@@ -343,7 +360,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
         },
       }));
     } catch {
-      // keep defaults on parse error
+      // ignore if host unavailable
     }
   },
 
@@ -500,6 +517,12 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
       if (typeof document !== "undefined") {
         document.documentElement.classList.toggle("light", next.theme === "light");
         document.documentElement.classList.toggle("dark", next.theme === "dark");
+      }
+      if (patch.useIsolatedBrowserProfile !== undefined) {
+        void nodaBridge.setBrowserProfileMode(patch.useIsolatedBrowserProfile);
+      }
+      if (patch.showMiniHudWhileControlling === false) {
+        void nodaBridge.hideMiniHud();
       }
       persistSettingsSafe(next);
       return { settings: next };
@@ -690,7 +713,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
           ignore_user_mouse: s.settings.ignoreUserMouseWhileWorking,
           pause_hotkey: s.settings.pauseHotkey,
         },
-        miniHudOpen: !opts?.dryRun,
+        miniHudOpen: !opts?.dryRun && s.settings.showMiniHudWhileControlling,
         miniChatMessages: [{ role: "agent", text: `Starting live execution on ${chosenModel}...` }],
         completionToast: null,
       },
@@ -716,6 +739,7 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
           pauseHotkey: state.settings.pauseHotkey,
           showVirtualPointer: state.settings.agentVirtualPointerEnabled,
           showBorderGlow: state.settings.screenBorderGlowEnabled,
+          showMiniHud: state.settings.showMiniHudWhileControlling,
           notifyOnComplete: state.settings.taskCompleteNotificationEnabled,
         },
       );
@@ -968,6 +992,16 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
       },
       vaultPrompt: null,
     }));
+  },
+
+  hideMiniHud: () => {
+    void nodaBridge.hideMiniHud();
+    set((s) => ({ activeRun: { ...s.activeRun, miniHudOpen: false } }));
+  },
+
+  showMiniHud: () => {
+    void nodaBridge.showMiniHud();
+    set((s) => ({ activeRun: { ...s.activeRun, miniHudOpen: true } }));
   },
 
   sendMiniHudSteering: (text) => {

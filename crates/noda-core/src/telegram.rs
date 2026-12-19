@@ -1,14 +1,14 @@
-//! Real Telegram Bot API Client, Secret-Safe Persistence & Automated `@BotFather` CDP Flow.
+//! Real Telegram Bot API Client, Full Command Router, Fuzzy "Did You Mean?",
+//! Anti-Spam Live-View Frame Diff, 50 MB File Transfer, Secret-Safe Persistence,
+//! and Automated `@BotFather` Flow (CDP + Real Private Chrome UIA fallback).
 //!
-//! - Stores bot credentials in `%APPDATA%\Noda\telegram.secret.json` (automatically excluded from
-//!   1-click backups by `storage.rs` because the filename contains `"secret"`).
+//! - Stores bot credentials strictly in `%APPDATA%\Noda\telegram.secret.json` (never wiped by
+//!   updates and automatically excluded from 1-click backups by `storage.rs`).
 //! - NEVER exposes raw `bot_token` inside `TelegramPublicStatus`.
-//! - Automates Telegram Web (`https://web.telegram.org/k/#@BotFather`) through `CdpBrowser`
-//!   (Google Chrome) to create a bot via `/newbot`, extract the real HTTP API token, verify it
-//!   with `getMe`, and auto-detect the Owner User ID (from `localStorage.user_auth` or `/start`).
 //! - Enforces the unbypassable Owner User ID allowlist before handling any incoming update.
 
 use crate::browser::CdpBrowser;
+use crate::desktop;
 use anyhow::Context;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,7 @@ use tokio::time::sleep;
 
 pub const DEFAULT_TELEGRAM_API_URL: &str = "https://api.telegram.org";
 pub const TELEGRAM_SECRET_FILENAME: &str = "telegram.secret.json";
+pub const TELEGRAM_MAX_FILE_BYTES: usize = 50 * 1024 * 1024; // 50 MB Bot API limit
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelegramSavedConfig {
@@ -42,7 +43,11 @@ fn default_diff_threshold() -> f32 {
 }
 
 impl TelegramSavedConfig {
-    pub fn to_public_status(&self, poller_running: bool, last_error: Option<String>) -> TelegramPublicStatus {
+    pub fn to_public_status(
+        &self,
+        poller_running: bool,
+        last_error: Option<String>,
+    ) -> TelegramPublicStatus {
         TelegramPublicStatus {
             connected: !self.bot_token.is_empty(),
             bot_username: self.bot_username.clone(),
@@ -102,6 +107,244 @@ pub struct TelegramAutoCompleteResult {
     pub saved_config: Option<TelegramSavedConfig>,
 }
 
+/// Canonical Telegram bot command catalogue (used for `/help`, `setMyCommands`, and fuzzy matching).
+pub const BOT_COMMANDS: &[(&str, &str)] = &[
+    ("help", "Show all Noda Telegram commands and examples"),
+    ("stop", "Immediately abort everything running on the PC (Kill-Switch)"),
+    ("pause", "Pause the active task without aborting it"),
+    ("resume", "Resume a paused task"),
+    ("info", "List all executed actions from the current or last task"),
+    ("status", "Show live PC/agent status, model, profile, Chrome mode & WLAN host"),
+    ("screenshot", "Send a fresh live screenshot of your PC right now"),
+    ("liveview", "Toggle live anti-spam screen updates (/liveview on|off)"),
+    ("host", "Start zero-password WLAN live-view & remote control (/host stop to close)"),
+    ("steer", "Redirect or change a running task (/steer <instruction>)"),
+    ("model", "View or switch the active Ollama model (/model <name>)"),
+    ("profile", "Switch resource profile (/profile heavy|balanced|max)"),
+    ("memory", "Manage local memory (/memory list|add <fact>|clear)"),
+    ("chrome", "Switch Chrome mode (/chrome private|isolated)"),
+    ("hud", "Show or hide the bottom-right Mini-HUD (/hud show|hide)"),
+    ("sendfile", "Send a file from your PC to Telegram (/sendfile <path>)"),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TelegramCommand {
+    Help,
+    Stop,
+    Pause,
+    Resume,
+    Info,
+    Status,
+    Screenshot,
+    LiveView(Option<bool>),
+    Host { stop: bool },
+    Steer(String),
+    Model(Option<String>),
+    Profile(Option<String>),
+    Memory(String),
+    Chrome(Option<String>),
+    Hud(Option<bool>),
+    SendFile(String),
+    DidYouMean {
+        typed: String,
+        suggestion: String,
+        description: String,
+        original_args: String,
+    },
+    UnknownCommand {
+        typed: String,
+    },
+    Prompt(String),
+}
+
+/// Standard Levenshtein edit distance for fuzzy `"Did you mean /...?"` command suggestions.
+pub fn levenshtein(a: &str, b: &str) -> usize {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    if ac.is_empty() {
+        return bc.len();
+    }
+    if bc.is_empty() {
+        return ac.len();
+    }
+    let mut prev: Vec<usize> = (0..=bc.len()).collect();
+    let mut curr = vec![0usize; bc.len() + 1];
+    for (i, ca) in ac.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, cb) in bc.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1)
+                .min(curr[j] + 1)
+                .min(prev[j] + cost);
+        }
+        prev.copy_from_slice(&curr);
+    }
+    prev[bc.len()]
+}
+
+/// Parse an incoming owner Telegram message into a canonical command, fuzzy suggestion, or freeform prompt.
+pub fn parse_telegram_command(raw: &str) -> TelegramCommand {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('/') {
+        return TelegramCommand::Prompt(trimmed.to_string());
+    }
+
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let head = parts.next().unwrap_or("");
+    let args = parts.next().unwrap_or("").trim();
+    // Strip leading '/' and optional '@bot_username' suffix
+    let cmd_clean = head
+        .trim_start_matches('/')
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+
+    if cmd_clean.is_empty() {
+        return TelegramCommand::Help;
+    }
+
+    match cmd_clean.as_str() {
+        "help" | "start" | "commands" => TelegramCommand::Help,
+        "stop" | "abort" | "kill" | "cancel" => TelegramCommand::Stop,
+        "pause" | "hold" => TelegramCommand::Pause,
+        "resume" | "continue" => TelegramCommand::Resume,
+        "info" | "actions" | "trace" | "log" | "logs" => TelegramCommand::Info,
+        "status" | "ping" => TelegramCommand::Status,
+        "screenshot" | "screen" | "snap" => TelegramCommand::Screenshot,
+        "liveview" | "live" => match args.to_lowercase().as_str() {
+            "on" | "true" | "enable" | "start" => TelegramCommand::LiveView(Some(true)),
+            "off" | "false" | "disable" | "stop" => TelegramCommand::LiveView(Some(false)),
+            _ => TelegramCommand::LiveView(None),
+        },
+        "host" | "wlan" | "lan" => {
+            let stop = matches!(args.to_lowercase().as_str(), "stop" | "off" | "close" | "end");
+            TelegramCommand::Host { stop }
+        }
+        "steer" | "redirect" | "change" => TelegramCommand::Steer(args.to_string()),
+        "model" | "models" => {
+            if args.is_empty() {
+                TelegramCommand::Model(None)
+            } else {
+                TelegramCommand::Model(Some(args.to_string()))
+            }
+        }
+        "profile" | "mode" => {
+            if args.is_empty() {
+                TelegramCommand::Profile(None)
+            } else {
+                TelegramCommand::Profile(Some(args.to_lowercase()))
+            }
+        }
+        "memory" | "mem" => TelegramCommand::Memory(args.to_string()),
+        "chrome" | "browser" => {
+            if args.is_empty() {
+                TelegramCommand::Chrome(None)
+            } else {
+                TelegramCommand::Chrome(Some(args.to_lowercase()))
+            }
+        }
+        "hud" | "overlay" => match args.to_lowercase().as_str() {
+            "show" | "on" | "open" => TelegramCommand::Hud(Some(true)),
+            "hide" | "off" | "close" => TelegramCommand::Hud(Some(false)),
+            _ => TelegramCommand::Hud(None),
+        },
+        "sendfile" | "file" | "download" => TelegramCommand::SendFile(args.to_string()),
+        unknown => {
+            // Find closest canonical command via Levenshtein distance <= 2 or prefix >= 2 chars
+            let mut best: Option<(&str, &str, usize)> = None;
+            for &(cand, desc) in BOT_COMMANDS {
+                let d = levenshtein(unknown, cand);
+                let is_prefix = unknown.len() >= 2 && cand.starts_with(unknown);
+                if d <= 2 || is_prefix {
+                    let score = if is_prefix { d.min(1) } else { d };
+                    if best.map(|b| score < b.2).unwrap_or(true) {
+                        best = Some((cand, desc, score));
+                    }
+                }
+            }
+            if let Some((suggestion, description, _)) = best {
+                TelegramCommand::DidYouMean {
+                    typed: format!("/{unknown}"),
+                    suggestion: format!("/{suggestion}"),
+                    description: description.to_string(),
+                    original_args: args.to_string(),
+                }
+            } else {
+                TelegramCommand::UnknownCommand {
+                    typed: format!("/{unknown}"),
+                }
+            }
+        }
+    }
+}
+
+/// Formatted overview returned by `/help`.
+pub fn format_help_message() -> String {
+    let mut lines = vec![
+        format!("Noda v{} — Telegram Commands", env!("CARGO_PKG_VERSION")),
+        String::new(),
+        "Control & Safety:".to_string(),
+        "  /stop — Immediately abort everything on the PC (Kill-Switch)".to_string(),
+        "  /pause — Pause active task (without aborting)".to_string(),
+        "  /resume — Resume paused task".to_string(),
+        "  /steer <text> — Redirect or adjust the running task live".to_string(),
+        "  /info — List all actions executed in the current/last task".to_string(),
+        "  /status — Show live PC status, model, profile & WLAN host".to_string(),
+        String::new(),
+        "Live-View & WLAN Remote Control:".to_string(),
+        "  /screenshot — Grab a fresh PC screenshot right now".to_string(),
+        "  /liveview on|off — Toggle anti-spam in-place Live-View updates".to_string(),
+        "  /host — Start zero-password WLAN live-view + mouse/keyboard (phone & MacBook)".to_string(),
+        "  /host stop — Stop the WLAN live-view server".to_string(),
+        String::new(),
+        "Settings & Files (Full App Parity):".to_string(),
+        "  /model [name] — View or switch active Ollama model".to_string(),
+        "  /profile [heavy|balanced|max] — Switch VRAM/RAM resource profile".to_string(),
+        "  /memory list|add <fact>|clear — View or edit compressed memory".to_string(),
+        "  /chrome [private|isolated] — Use your real Chrome profile or isolated debug".to_string(),
+        "  /hud [show|hide] — Show or hide the bottom-right Mini-HUD".to_string(),
+        "  /sendfile <path> — Send a file from your PC (up to 50 MB)".to_string(),
+        "  /help — Show this command overview".to_string(),
+        String::new(),
+        "Tip: Send any normal text (without '/') to run a task on your PC. Pressing Escape on the PC aborts Telegram runs immediately and shows the green control border.".to_string(),
+    ];
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+/// Fast strided byte-change ratio (`0.0..=1.0`) for Anti-Spam Live-View JPEG frame comparison.
+pub fn compute_frame_change_ratio(prev: &[u8], curr: &[u8]) -> f32 {
+    if prev == curr {
+        return 0.0;
+    }
+    if prev.is_empty() || curr.is_empty() {
+        return 1.0;
+    }
+    let min_len = prev.len().min(curr.len());
+    let max_len = prev.len().max(curr.len());
+    let len_diff_ratio = (max_len - min_len) as f32 / (max_len as f32);
+    if len_diff_ratio >= 0.15 {
+        return 1.0;
+    }
+    let step = (min_len / 2048).max(1);
+    let mut sampled = 0u64;
+    let mut changed = 0u64;
+    let mut i = 0usize;
+    while i < min_len {
+        sampled += 1;
+        if (prev[i] as i16 - curr[i] as i16).abs() > 10 {
+            changed += 1;
+        }
+        i += step;
+    }
+    if sampled == 0 {
+        0.0
+    } else {
+        (changed as f32 / sampled as f32).max(len_diff_ratio)
+    }
+}
+
 pub fn config_path(user_data_dir: &Path) -> PathBuf {
     user_data_dir.join(TELEGRAM_SECRET_FILENAME)
 }
@@ -159,7 +402,13 @@ pub fn sanitize_bot_username(raw: &str, random_suffix: Option<u32>) -> String {
         .trim_start_matches('@')
         .to_lowercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     while base.contains("__") {
         base = base.replace("__", "_");
@@ -171,7 +420,13 @@ pub fn sanitize_bot_username(raw: &str, random_suffix: Option<u32>) -> String {
         base.truncate(base.len() - 3);
     }
     base = base.trim_matches('_').to_string();
-    if base.is_empty() || !base.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false) {
+    if base.is_empty()
+        || !base
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_alphabetic())
+            .unwrap_or(false)
+    {
         base = format!("noda_{}", base);
     }
     let suffix = match random_suffix {
@@ -203,6 +458,21 @@ fn api_endpoint(base_api_url: &str, token: &str, method: &str) -> String {
     )
 }
 
+/// Register all canonical Noda slash commands with Telegram's native `/` autocomplete menu.
+pub async fn register_bot_commands(base_api_url: &str, token: &str) -> anyhow::Result<()> {
+    let url = api_endpoint(base_api_url, token, "setMyCommands");
+    let cmds: Vec<Value> = BOT_COMMANDS
+        .iter()
+        .map(|(cmd, desc)| json!({ "command": cmd, "description": desc }))
+        .collect();
+    let _ = http_client(12)?
+        .post(url)
+        .json(&json!({ "commands": cmds }))
+        .send()
+        .await?;
+    Ok(())
+}
+
 /// Call Telegram `getMe` to verify a Bot API token is live and retrieve the bot username.
 pub async fn verify_bot_token(base_api_url: &str, token: &str) -> anyhow::Result<TelegramBotMe> {
     let url = api_endpoint(base_api_url, token, "getMe");
@@ -232,7 +502,7 @@ pub async fn verify_bot_token(base_api_url: &str, token: &str) -> anyhow::Result
     })
 }
 
-/// Send a plain/markdown text message to a Telegram chat ID.
+/// Send a text message to a Telegram chat ID.
 pub async fn send_message(
     base_api_url: &str,
     token: &str,
@@ -259,13 +529,15 @@ pub async fn send_message(
         .unwrap_or(0))
 }
 
-fn build_multipart_photo_body(
+fn build_multipart_file_body(
     boundary: &str,
     fields: &[(&str, String)],
+    field_name: &str,
     filename: &str,
-    image_bytes: &[u8],
+    content_type: &str,
+    file_bytes: &[u8],
 ) -> Vec<u8> {
-    let mut body = Vec::with_capacity(image_bytes.len() + 512);
+    let mut body = Vec::with_capacity(file_bytes.len() + 512);
     for (k, v) in fields {
         body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
         body.extend_from_slice(
@@ -275,11 +547,11 @@ fn build_multipart_photo_body(
     body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
     body.extend_from_slice(
         format!(
-            "Content-Disposition: form-data; name=\"photo\"; filename=\"{filename}\"\r\nContent-Type: image/jpeg\r\n\r\n"
+            "Content-Disposition: form-data; name=\"{field_name}\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
         )
         .as_bytes(),
     );
-    body.extend_from_slice(image_bytes);
+    body.extend_from_slice(file_bytes);
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     body
 }
@@ -293,13 +565,15 @@ pub async fn send_photo_bytes(
     caption: &str,
 ) -> anyhow::Result<i64> {
     let boundary = format!("NodaBoundary{}", uuid::Uuid::new_v4().simple());
-    let body = build_multipart_photo_body(
+    let body = build_multipart_file_body(
         &boundary,
         &[
             ("chat_id", chat_id.trim().to_string()),
             ("caption", caption.chars().take(900).collect()),
         ],
+        "photo",
         "live.jpg",
+        "image/jpeg",
         jpeg_bytes,
     );
     let url = api_endpoint(base_api_url, token, "sendPhoto");
@@ -337,23 +611,18 @@ pub async fn edit_message_photo(
         "caption": caption.chars().take(900).collect::<String>()
     })
     .to_string();
-    let mut body = Vec::with_capacity(jpeg_bytes.len() + 768);
-    for (k, v) in [
-        ("chat_id", chat_id.trim().to_string()),
-        ("message_id", message_id.to_string()),
-        ("media", media_json),
-    ] {
-        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-        body.extend_from_slice(
-            format!("Content-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes(),
-        );
-    }
-    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-    body.extend_from_slice(
-        b"Content-Disposition: form-data; name=\"photo\"; filename=\"live.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n",
+    let body = build_multipart_file_body(
+        &boundary,
+        &[
+            ("chat_id", chat_id.trim().to_string()),
+            ("message_id", message_id.to_string()),
+            ("media", media_json),
+        ],
+        "photo",
+        "live.jpg",
+        "image/jpeg",
+        jpeg_bytes,
     );
-    body.extend_from_slice(jpeg_bytes);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
     let url = api_endpoint(base_api_url, token, "editMessageMedia");
     let resp = http_client(25)?
@@ -370,6 +639,53 @@ pub async fn edit_message_photo(
         anyhow::bail!("Telegram editMessageMedia failed: {}", v);
     }
     Ok(())
+}
+
+/// Send any file (up to Telegram's 50 MB Bot API limit) via `sendDocument`.
+pub async fn send_document_bytes(
+    base_api_url: &str,
+    token: &str,
+    chat_id: &str,
+    filename: &str,
+    file_bytes: &[u8],
+    caption: &str,
+) -> anyhow::Result<i64> {
+    if file_bytes.len() > TELEGRAM_MAX_FILE_BYTES {
+        anyhow::bail!(
+            "File '{}' ({:.1} MB) exceeds Telegram's 50 MB Bot API limit.",
+            filename,
+            file_bytes.len() as f64 / (1024.0 * 1024.0)
+        );
+    }
+    let boundary = format!("NodaBoundary{}", uuid::Uuid::new_v4().simple());
+    let body = build_multipart_file_body(
+        &boundary,
+        &[
+            ("chat_id", chat_id.trim().to_string()),
+            ("caption", caption.chars().take(900).collect()),
+        ],
+        "document",
+        filename,
+        "application/octet-stream",
+        file_bytes,
+    );
+    let url = api_endpoint(base_api_url, token, "sendDocument");
+    let resp = http_client(45)?
+        .post(url)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await?;
+    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    if v.get("ok").and_then(|b| b.as_bool()) != Some(true) {
+        anyhow::bail!("Telegram sendDocument failed: {}", v);
+    }
+    Ok(v.pointer("/result/message_id")
+        .and_then(|n| n.as_i64())
+        .unwrap_or(0))
 }
 
 /// Immediately delete a sensitive Telegram message (used by Ephemeral Vault).
@@ -547,8 +863,8 @@ async fn read_botfather_recent_text(browser: &CdpBrowser) -> anyhow::Result<Stri
     Ok(v.as_str().unwrap_or("").to_string())
 }
 
-/// Step 1 of real Telegram "Do It For Me" setup: opens Google Chrome to Telegram Web (`@BotFather`)
-/// and inspects whether the user is already signed in + detects Owner User ID if present.
+/// Step 1 of real Telegram "Do It For Me" setup: opens the user's real private Google Chrome
+/// directly to Telegram Web (`@BotFather`) — already signed in if they use Telegram Web!
 pub async fn start_botfather_auto_connect(
     browser: &CdpBrowser,
     desired_username: &str,
@@ -557,27 +873,36 @@ pub async fn start_botfather_auto_connect(
     let _ = browser.open_url("https://web.telegram.org/k/#@BotFather").await?;
     sleep(Duration::from_millis(1600)).await;
 
-    let (logged_in, owner_id) = inspect_telegram_web_state(browser)
-        .await
-        .unwrap_or((false, None));
+    if browser.is_cdp_connected().await {
+        let (logged_in, owner_id) = inspect_telegram_web_state(browser)
+            .await
+            .unwrap_or((false, None));
 
-    let message = if logged_in {
-        "Telegram Web is open and signed in! Click 'Automate @BotFather & Connect Now' to create your bot and extract the token automatically.".into()
-    } else {
-        "Chrome opened to Telegram Web (@BotFather). Please scan the QR code or complete your phone/2FA login in Chrome, then click 'Automate @BotFather & Connect Now'.".into()
-    };
+        let message = if logged_in {
+            "Telegram Web is open and signed in! Click 'Automate @BotFather & Connect Now' to create your bot automatically.".into()
+        } else {
+            "Chrome opened to Telegram Web (@BotFather). Scan the QR code or sign in, then click 'Automate @BotFather & Connect Now'.".into()
+        };
+        return Ok(TelegramAutoStartResult {
+            opened: true,
+            already_logged_in: logged_in,
+            detected_owner_user_id: owner_id,
+            suggested_bot_username: suggested,
+            message,
+        });
+    }
 
     Ok(TelegramAutoStartResult {
         opened: true,
-        already_logged_in: logged_in,
-        detected_owner_user_id: owner_id,
+        already_logged_in: true,
+        detected_owner_user_id: None,
         suggested_bot_username: suggested,
-        message,
+        message: "Opened @BotFather in your real private Google Chrome! Make sure the @BotFather chat is visible and signed in, then click 'Automate @BotFather & Connect Now'.".into(),
     })
 }
 
-/// Step 2 of real Telegram "Do It For Me" setup: drives `@BotFather` `/newbot` directly in Chrome CDP,
-/// extracts and verifies the Bot API token live, and locks it to the owner's numeric Telegram User ID.
+/// Step 2 of real Telegram "Do It For Me" setup: supports BOTH CDP mode (isolated debug profile)
+/// AND Real Private Chrome UIA/Keyboard mode (default — zero separate profile needed!).
 pub async fn complete_botfather_auto_connect(
     browser: &CdpBrowser,
     base_api_url: &str,
@@ -585,95 +910,105 @@ pub async fn complete_botfather_auto_connect(
     desired_username: &str,
     owner_user_id: Option<&str>,
 ) -> anyhow::Result<TelegramAutoCompleteResult> {
-    // Make sure Telegram Web is open on @BotFather
-    let cur = browser
-        .eval_js("return location.href;")
-        .await
-        .ok()
-        .and_then(|v| v.as_str().map(String::from))
-        .unwrap_or_default();
-    if !cur.to_lowercase().contains("web.telegram.org") {
-        let _ = browser.open_url("https://web.telegram.org/k/#@BotFather").await?;
-        sleep(Duration::from_millis(1800)).await;
-    } else if !cur.to_lowercase().contains("botfather") {
-        let _ = browser
-            .eval_js("location.hash = '#@BotFather'; return true;")
-            .await;
-        sleep(Duration::from_millis(1500)).await;
-    }
-
-    let (logged_in, detected_owner) = inspect_telegram_web_state(browser)
-        .await
-        .unwrap_or((false, None));
-
-    if !logged_in {
-        return Ok(TelegramAutoCompleteResult {
-            ok: false,
-            needs_login: true,
-            needs_owner_start: false,
-            bot_username: None,
-            bot_link: None,
-            owner_user_id: None,
-            message: "Telegram Web is still on the login screen. Scan the QR code or finish phone/2FA login in Chrome, then click 'Automate @BotFather & Connect Now' again.".into(),
-            saved_config: None,
-        });
-    }
-
     let clean_name = if bot_name.trim().is_empty() {
         "Noda PC Agent"
     } else {
         bot_name.trim()
     };
 
-    // Capture current BotFather text so we prefer newly minted tokens
-    let _before_text = read_botfather_recent_text(browser).await.unwrap_or_default();
-
-    // 1. Send /newbot
-    if !send_telegram_web_message(browser, "/newbot").await? {
-        return Ok(TelegramAutoCompleteResult {
-            ok: false,
-            needs_login: false,
-            needs_owner_start: false,
-            bot_username: None,
-            bot_link: None,
-            owner_user_id: None,
-            message: "Could not find the Telegram Web message box for @BotFather. Make sure the @BotFather chat is open in Chrome, then retry (or paste your token in Manual Mode).".into(),
-            saved_config: None,
-        });
-    }
-    sleep(Duration::from_millis(1800)).await;
-
-    // 2. Send display name
-    let _ = send_telegram_web_message(browser, clean_name).await;
-    sleep(Duration::from_millis(1800)).await;
-
-    // 3. Try up to 3 candidate usernames ending in `_bot`
+    let use_cdp = browser.is_cdp_connected().await;
+    let mut detected_owner: Option<String> = None;
     let mut extracted_token: Option<String> = None;
-    for attempt in 0..3u32 {
-        let suffix = if attempt == 0 {
-            None
-        } else {
-            let rand_part = (uuid::Uuid::new_v4().as_u128() % 8999) as u32 + 1000;
-            Some(rand_part)
-        };
-        let candidate = sanitize_bot_username(desired_username, suffix);
-        let _ = send_telegram_web_message(browser, &candidate).await;
-        sleep(Duration::from_millis(2400)).await;
 
-        let after_text = read_botfather_recent_text(browser).await.unwrap_or_default();
-        if let Some(tok) = extract_bot_token(&after_text) {
-            extracted_token = Some(tok);
-            break;
-        }
-        let lower = after_text.to_lowercase();
-        if !lower.contains("already taken")
-            && !lower.contains("invalid")
-            && !lower.contains("sorry")
-        {
-            // Give BotFather one more moment to respond
+    if use_cdp {
+        let cur = browser
+            .eval_js("return location.href;")
+            .await
+            .ok()
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or_default();
+        if !cur.to_lowercase().contains("web.telegram.org") {
+            let _ = browser.open_url("https://web.telegram.org/k/#@BotFather").await?;
+            sleep(Duration::from_millis(1800)).await;
+        } else if !cur.to_lowercase().contains("botfather") {
+            let _ = browser
+                .eval_js("location.hash = '#@BotFather'; return true;")
+                .await;
             sleep(Duration::from_millis(1500)).await;
-            let retry_text = read_botfather_recent_text(browser).await.unwrap_or_default();
-            if let Some(tok) = extract_bot_token(&retry_text) {
+        }
+
+        let (logged_in, owner_opt) = inspect_telegram_web_state(browser)
+            .await
+            .unwrap_or((false, None));
+        detected_owner = owner_opt;
+
+        if !logged_in {
+            return Ok(TelegramAutoCompleteResult {
+                ok: false,
+                needs_login: true,
+                needs_owner_start: false,
+                bot_username: None,
+                bot_link: None,
+                owner_user_id: None,
+                message: "Telegram Web is still on the login screen. Scan the QR code or finish phone/2FA login in Chrome, then click 'Automate @BotFather & Connect Now' again.".into(),
+                saved_config: None,
+            });
+        }
+
+        if !send_telegram_web_message(browser, "/newbot").await? {
+            return Ok(TelegramAutoCompleteResult {
+                ok: false,
+                needs_login: false,
+                needs_owner_start: false,
+                bot_username: None,
+                bot_link: None,
+                owner_user_id: None,
+                message: "Could not find the Telegram Web message box for @BotFather. Make sure the @BotFather chat is open in Chrome, then retry (or paste your token in Manual Mode).".into(),
+                saved_config: None,
+            });
+        }
+        sleep(Duration::from_millis(1800)).await;
+        let _ = send_telegram_web_message(browser, clean_name).await;
+        sleep(Duration::from_millis(1800)).await;
+
+        for attempt in 0..3u32 {
+            let suffix = if attempt == 0 {
+                None
+            } else {
+                let rand_part = (uuid::Uuid::new_v4().as_u128() % 8999) as u32 + 1000;
+                Some(rand_part)
+            };
+            let candidate = sanitize_bot_username(desired_username, suffix);
+            let _ = send_telegram_web_message(browser, &candidate).await;
+            sleep(Duration::from_millis(2400)).await;
+
+            let after_text = read_botfather_recent_text(browser).await.unwrap_or_default();
+            if let Some(tok) = extract_bot_token(&after_text) {
+                extracted_token = Some(tok);
+                break;
+            }
+        }
+    } else {
+        // Real Private Chrome Mode (uses user's actual Chrome profile via Windows UIA + typing!)
+        let _ = desktop::focus_window("Chrome");
+        let _ = desktop::browser_uia_type("Write a message", "/newbot", true, true);
+        sleep(Duration::from_millis(1800)).await;
+        let _ = desktop::desktop_type(clean_name, true);
+        sleep(Duration::from_millis(1800)).await;
+
+        for attempt in 0..3u32 {
+            let suffix = if attempt == 0 {
+                None
+            } else {
+                let rand_part = (uuid::Uuid::new_v4().as_u128() % 8999) as u32 + 1000;
+                Some(rand_part)
+            };
+            let candidate = sanitize_bot_username(desired_username, suffix);
+            let _ = desktop::desktop_type(&candidate, true);
+            sleep(Duration::from_millis(2400)).await;
+
+            let uia = desktop::inspect_focused_ui(80).unwrap_or_else(|_| json!({}));
+            if let Some(tok) = extract_bot_token(&uia.to_string()) {
                 extracted_token = Some(tok);
                 break;
             }
@@ -688,16 +1023,15 @@ pub async fn complete_botfather_auto_connect(
             bot_username: None,
             bot_link: None,
             owner_user_id: owner_user_id.map(String::from).or(detected_owner),
-            message: "Sent /newbot to @BotFather, but could not automatically read the new token from the reply. Copy the token from @BotFather in Chrome and paste it in Manual Token mode.".into(),
+            message: "Sent /newbot to @BotFather in Chrome, but couldn't automatically read the token from the reply. Copy the token shown in Chrome and paste it into Manual Token mode.".into(),
             saved_config: None,
         });
     };
 
-    // 4. Verify extracted token live against Telegram Bot API `getMe`
     let bot_me = verify_bot_token(base_api_url, &token).await?;
+    let _ = register_bot_commands(base_api_url, &token).await;
     let bot_link = format!("https://t.me/{}", bot_me.username);
 
-    // 5. Resolve Owner User ID (user input > Telegram Web localStorage > recent bot /start update)
     let mut final_owner = owner_user_id
         .map(str::trim)
         .filter(|s| is_valid_user_id(s))
@@ -726,7 +1060,7 @@ pub async fn complete_botfather_auto_connect(
             &saved.bot_token,
             oid,
             &format!(
-                "Noda v{} is now connected to @{} with strict Owner Lock enabled! Send any message here to control your PC remotely.",
+                "Noda v{} is now connected to @{} with strict Owner Lock!\nSend /help to see all commands (including /stop, /pause, /info, /host, /liveview).",
                 env!("CARGO_PKG_VERSION"),
                 bot_me.username
             ),
@@ -740,7 +1074,7 @@ pub async fn complete_botfather_auto_connect(
             bot_link: Some(bot_link),
             owner_user_id: Some(oid.clone()),
             message: format!(
-                "Connected @{} with Owner Lock ({})! Live poller is running.",
+                "Connected @{} with Owner Lock ({})! Live poller & commands are active.",
                 bot_me.username, oid
             ),
             saved_config: Some(saved),
@@ -783,7 +1117,8 @@ mod tests {
     fn sanitizes_bot_username_to_telegram_rules() {
         assert_eq!(sanitize_bot_username("My Noda Agent", None), "my_noda_agent_bot");
         assert_eq!(sanitize_bot_username("@noda_pc_bot", Some(4242)), "noda_pc_4242_bot");
-        let long_name = sanitize_bot_username("very_long_custom_noda_windows_agent_name", Some(1234));
+        let long_name =
+            sanitize_bot_username("very_long_custom_noda_windows_agent_name", Some(1234));
         assert!(long_name.len() <= 32 && long_name.ends_with("_1234_bot"));
     }
 
@@ -794,8 +1129,61 @@ mod tests {
         assert!(!is_owner_authorized("", "104857600"));
     }
 
+    #[test]
+    fn parses_exact_telegram_commands_and_fuzzy_suggestions() {
+        assert_eq!(parse_telegram_command("/stop"), TelegramCommand::Stop);
+        assert_eq!(parse_telegram_command("/pause"), TelegramCommand::Pause);
+        assert_eq!(parse_telegram_command("/resume"), TelegramCommand::Resume);
+        assert_eq!(parse_telegram_command("/info"), TelegramCommand::Info);
+        assert_eq!(parse_telegram_command("/help@noda_bot"), TelegramCommand::Help);
+        assert_eq!(parse_telegram_command("/host"), TelegramCommand::Host { stop: false });
+        assert_eq!(parse_telegram_command("/host stop"), TelegramCommand::Host { stop: true });
+        assert_eq!(parse_telegram_command("/liveview on"), TelegramCommand::LiveView(Some(true)));
+        assert_eq!(parse_telegram_command("/liveview off"), TelegramCommand::LiveView(Some(false)));
+        assert_eq!(parse_telegram_command("/model qwen3.5:9b"), TelegramCommand::Model(Some("qwen3.5:9b".into())));
+        assert_eq!(parse_telegram_command("/chrome private"), TelegramCommand::Chrome(Some("private".into())));
+        assert_eq!(parse_telegram_command("/hud hide"), TelegramCommand::Hud(Some(false)));
+        assert_eq!(parse_telegram_command("/sendfile C:\\test.txt"), TelegramCommand::SendFile("C:\\test.txt".into()));
+        assert_eq!(parse_telegram_command("open youtube"), TelegramCommand::Prompt("open youtube".into()));
+
+        match parse_telegram_command("/stpo") {
+            TelegramCommand::DidYouMean { suggestion, .. } => assert_eq!(suggestion, "/stop"),
+            other => panic!("Expected DidYouMean /stop, got {:?}", other),
+        }
+        match parse_telegram_command("/paue") {
+            TelegramCommand::DidYouMean { suggestion, .. } => assert_eq!(suggestion, "/pause"),
+            other => panic!("Expected DidYouMean /pause, got {:?}", other),
+        }
+        match parse_telegram_command("/hots") {
+            TelegramCommand::DidYouMean { suggestion, .. } => assert_eq!(suggestion, "/host"),
+            other => panic!("Expected DidYouMean /host, got {:?}", other),
+        }
+        match parse_telegram_command("/livview on") {
+            TelegramCommand::DidYouMean { suggestion, original_args, .. } => {
+                assert_eq!(suggestion, "/liveview");
+                assert_eq!(original_args, "on");
+            }
+            other => panic!("Expected DidYouMean /liveview, got {:?}", other),
+        }
+        match parse_telegram_command("/hlep") {
+            TelegramCommand::DidYouMean { suggestion, .. } => assert_eq!(suggestion, "/help"),
+            other => panic!("Expected DidYouMean /help, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn frame_change_ratio_suppresses_identical_frames_and_detects_edits() {
+        let a = vec![42u8; 4096];
+        let mut b = a.clone();
+        assert_eq!(compute_frame_change_ratio(&a, &b), 0.0);
+        for slot in b.iter_mut().take(600) {
+            *slot = 220;
+        }
+        assert!(compute_frame_change_ratio(&a, &b) > 0.015);
+    }
+
     #[tokio::test]
-    async fn telegram_bot_api_verifies_token_enforces_owner_lock_and_sends_message() {
+    async fn telegram_bot_api_verifies_token_enforces_owner_lock_and_sends_message_and_doc() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let base_url = format!("http://127.0.0.1:{port}");
@@ -809,7 +1197,7 @@ mod tests {
                 };
                 let sc = sent_clone.clone();
                 tokio::spawn(async move {
-                    let mut buf = vec![0u8; 16384];
+                    let mut buf = vec![0u8; 32768];
                     let n = sock.read(&mut buf).await.unwrap_or(0);
                     if n == 0 {
                         return;
@@ -827,6 +1215,10 @@ mod tests {
                     } else if path.ends_with("/sendMessage") {
                         sc.lock().unwrap().push(body.to_string());
                         json!({ "ok": true, "result": { "message_id": 42 } })
+                    } else if path.ends_with("/sendDocument") {
+                        json!({ "ok": true, "result": { "message_id": 99 } })
+                    } else if path.ends_with("/setMyCommands") {
+                        json!({ "ok": true, "result": true })
                     } else if path.ends_with("/getUpdates") {
                         json!({
                             "ok": true,
@@ -860,9 +1252,17 @@ mod tests {
         let me = verify_bot_token(&base_url, token).await.unwrap();
         assert_eq!(me.username, "noda_demo_bot");
 
+        register_bot_commands(&base_url, token).await.unwrap();
+
         let msg_id = send_message(&base_url, token, "12345678", "Hello owner!").await.unwrap();
         assert_eq!(msg_id, 42);
         assert!(sent_msgs.lock().unwrap()[0].contains("Hello owner!"));
+
+        let doc_id = send_document_bytes(&base_url, token, "12345678", "report.txt", b"ok", "report").await.unwrap();
+        assert_eq!(doc_id, 99);
+
+        let too_big = vec![0u8; TELEGRAM_MAX_FILE_BYTES + 1];
+        assert!(send_document_bytes(&base_url, token, "12345678", "huge.bin", &too_big, "").await.is_err());
 
         let updates = get_updates(&base_url, token, None, 0).await.unwrap();
         assert_eq!(updates.len(), 2);

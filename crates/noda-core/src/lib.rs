@@ -3,6 +3,7 @@ pub mod benchmark;
 pub mod browser;
 pub mod desktop;
 pub mod guard;
+pub mod lan_host;
 pub mod memory;
 pub mod ollama;
 pub mod pipeline;

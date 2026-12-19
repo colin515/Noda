@@ -214,6 +214,16 @@ export interface CursorOverlayState {
   pause_hotkey: string;
 }
 
+export interface LanHostStatus {
+  running: boolean;
+  port: number;
+  urls: string[];
+  primary_url: string;
+  viewer_count: number;
+  user_takeover: boolean;
+  error?: string | null;
+}
+
 export interface NodaSettings {
   theme: "dark" | "light";
   activeModel: string;
@@ -225,6 +235,8 @@ export interface NodaSettings {
   agentVirtualPointerEnabled: boolean;
   ignoreUserMouseWhileWorking: boolean;
   screenBorderGlowEnabled: boolean;
+  showMiniHudWhileControlling: boolean;
+  useIsolatedBrowserProfile: boolean;
   taskCompleteNotificationEnabled: boolean;
   stepIsolatedLongTasks: boolean;
   memoryTokenBudget: number;
@@ -236,4 +248,5 @@ export interface NodaSettings {
   safeModeActive: boolean;
   telegram: TelegramConfig;
 }
+
 

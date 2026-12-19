@@ -9,6 +9,7 @@
 //!   `Page.getFrameTree` + `Page.createIsolatedWorld`!
 //! - Enforces `SafeBrowsingFilter` before every navigation and isolates untrusted page text.
 
+use crate::desktop;
 use crate::web_security::{isolate_untrusted_content, SafeBrowsingFilter};
 use anyhow::{anyhow, Context};
 use futures_util::{SinkExt, StreamExt};
@@ -16,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::sleep;
 use tokio_tungstenite::tungstenite::Message;
@@ -44,9 +45,45 @@ pub struct CdpBrowser {
     debug_port: u16,
     profile_dir: PathBuf,
     headless: bool,
+    use_isolated_profile: std::sync::Arc<AtomicBool>,
     http: reqwest::Client,
     safe_browsing: SafeBrowsingFilter,
     next_id: std::sync::Arc<AtomicU64>,
+}
+
+/// Build Google Chrome launch arguments.
+/// - When `use_isolated_profile == false` (default for desktop app): opens the user's REAL private
+///   Google Chrome profile (never passes `--user-data-dir`!) with all logins, bookmarks & tabs intact.
+/// - When `use_isolated_profile == true`: launches an isolated debug profile with CDP enabled.
+pub fn build_chrome_launch_args(
+    use_isolated_profile: bool,
+    debug_port: u16,
+    profile_dir: &Path,
+    headless: bool,
+    initial_url: &str,
+) -> Vec<String> {
+    if !use_isolated_profile {
+        return vec![
+            "--force-renderer-accessibility".to_string(),
+            initial_url.to_string(),
+        ];
+    }
+
+    let mut args = vec![
+        format!("--remote-debugging-port={}", debug_port),
+        format!("--user-data-dir={}", profile_dir.display()),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        "--disable-background-timer-throttling".to_string(),
+        "--window-size=1366,900".to_string(),
+    ];
+    if headless {
+        args.push("--headless=new".to_string());
+        args.push("--disable-gpu".to_string());
+        args.push("--no-sandbox".to_string());
+    }
+    args.push(initial_url.to_string());
+    args
 }
 
 /// Ordered candidate browser paths on Windows: Google Chrome FIRST, then Brave, then Edge.
@@ -97,10 +134,25 @@ impl CdpBrowser {
             debug_port,
             profile_dir: profile_dir.as_ref().to_path_buf(),
             headless,
+            // Desktop app passes headless=false -> defaults to FALSE (user's real private Chrome profile!).
+            // Automated headless E2E tests pass headless=true -> uses isolated temp profile cleanly.
+            use_isolated_profile: std::sync::Arc::new(AtomicBool::new(headless)),
             http,
             safe_browsing: SafeBrowsingFilter::new(),
             next_id: std::sync::Arc::new(AtomicU64::new(1)),
         }
+    }
+
+    pub fn set_use_isolated_profile(&self, isolated: bool) {
+        self.use_isolated_profile.store(isolated, Ordering::SeqCst);
+    }
+
+    pub fn uses_isolated_profile(&self) -> bool {
+        self.use_isolated_profile.load(Ordering::SeqCst)
+    }
+
+    pub async fn is_cdp_connected(&self) -> bool {
+        self.is_cdp_ready().await
     }
 
     pub fn debug_port(&self) -> u16 {
@@ -188,21 +240,16 @@ impl CdpBrowser {
         std::fs::create_dir_all(&self.profile_dir)?;
 
         let mut cmd = Command::new(&exe);
-        cmd.arg(format!("--remote-debugging-port={}", self.debug_port))
-            .arg(format!("--user-data-dir={}", self.profile_dir.display()))
-            .arg("--no-first-run")
-            .arg("--no-default-browser-check")
-            .arg("--disable-background-timer-throttling")
-            .arg("--window-size=1366,900");
-
-        if self.headless {
-            cmd.arg("--headless=new")
-                .arg("--disable-gpu")
-                .arg("--no-sandbox");
+        for arg in build_chrome_launch_args(
+            true,
+            self.debug_port,
+            &self.profile_dir,
+            self.headless,
+            "about:blank",
+        ) {
+            cmd.arg(arg);
         }
-
-        cmd.arg("about:blank")
-            .stdin(Stdio::null())
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
@@ -220,6 +267,83 @@ impl CdpBrowser {
             exe,
             self.debug_port
         ))
+    }
+
+    async fn should_use_cdp(&self) -> bool {
+        self.uses_isolated_profile() || self.is_cdp_ready().await
+    }
+
+    async fn open_url_in_private_chrome(&self, url: &str) -> anyhow::Result<BrowserPageSummary> {
+        let exe = Self::find_browser_executable().ok_or_else(|| {
+            anyhow!(
+                "No Chromium browser (Google Chrome, Brave, or Microsoft Edge) found. Install Google Chrome or set NODA_BROWSER_BIN."
+            )
+        })?;
+
+        let mut cmd = Command::new(&exe);
+        for arg in build_chrome_launch_args(false, self.debug_port, &self.profile_dir, false, url) {
+            cmd.arg(arg);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        cmd.spawn()
+            .with_context(|| format!("Failed to open URL in real private Chrome {:?}", exe))?;
+
+        sleep(Duration::from_millis(1800)).await;
+        let _ = desktop::focus_window("Chrome");
+        let cookie_res = desktop::browser_uia_accept_cookies(true)
+            .unwrap_or_else(|_| json!({ "accepted": false }));
+        let cookies_auto_accepted = cookie_res
+            .get("accepted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if cookies_auto_accepted {
+            sleep(Duration::from_millis(700)).await;
+        }
+
+        let mut summary = self.get_page_summary_via_uia(url);
+        summary.cookies_auto_accepted = cookies_auto_accepted;
+        Ok(summary)
+    }
+
+    fn get_page_summary_via_uia(&self, fallback_url: &str) -> BrowserPageSummary {
+        let raw = desktop::browser_uia_page_summary().unwrap_or_else(|_| json!({}));
+        let url = raw
+            .get("url")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_url)
+            .to_string();
+        let title = raw
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Google Chrome")
+            .to_string();
+        let buttons: Vec<String> = raw
+            .get("buttons")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let raw_text = raw
+            .get("text_preview")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let lower_txt = raw_text.to_lowercase();
+        let consent_wall_detected =
+            lower_txt.contains("alle akzeptieren") || lower_txt.contains("accept all cookies");
+        let isolated = isolate_untrusted_content(&url, raw_text);
+
+        BrowserPageSummary {
+            url,
+            title,
+            consent_wall_detected,
+            cookies_auto_accepted: false,
+            links: vec![],
+            buttons,
+            text_preview: isolated.wrapped_payload,
+            isolated_notice: "Using your real private Google Chrome profile (no separate debug profile).".into(),
+        }
     }
 
     async fn is_cdp_ready(&self) -> bool {
@@ -306,6 +430,13 @@ impl CdpBrowser {
 
     /// Evaluate JavaScript in the main frame (supports `async` / Promises).
     pub async fn eval_js(&self, expression: &str) -> anyhow::Result<Value> {
+        if !self.should_use_cdp().await {
+            return Ok(json!({
+                "ok": false,
+                "mode": "real_private_chrome",
+                "note": "Using your real private Google Chrome profile (no separate debug profile). Use browser_click, browser_type, browser_get_page, desktop_inspect_ui, or desktop_screenshot — or turn on 'Use separate isolated Chrome debug profile' in Settings if you need raw JS injection."
+            }));
+        }
         self.eval_js_in_context(expression, None).await
     }
 
@@ -365,6 +496,9 @@ impl CdpBrowser {
     /// Automatically detect and click German & English cookie consent accept buttons across
     /// the main document, open Shadow DOM roots, same-origin iframes, AND cross-origin iframes!
     pub async fn accept_cookies(&self) -> anyhow::Result<Value> {
+        if !self.should_use_cdp().await {
+            return desktop::browser_uia_accept_cookies(true);
+        }
         let cookie_js = r#"
             const ACCEPT_EXACT = [
                 'alle akzeptieren', 'accept all', 'akzeptieren', 'zustimmen', 'einverstanden',
@@ -485,6 +619,10 @@ impl CdpBrowser {
             );
         }
 
+        if !self.should_use_cdp().await {
+            return self.open_url_in_private_chrome(&safety.normalized_url).await;
+        }
+
         let _ = self.cdp_call("Page.enable", json!({})).await;
         let _ = self.cdp_call("Page.bringToFront", json!({})).await;
         let _ = self
@@ -520,6 +658,9 @@ impl CdpBrowser {
 
     /// Click an element by CSS selector OR visible text / aria-label across main DOM, Shadow DOM, and iframes.
     pub async fn click(&self, selector_or_text: &str) -> anyhow::Result<Value> {
+        if !self.should_use_cdp().await {
+            return desktop::browser_uia_click(selector_or_text, true);
+        }
         let target_json = serde_json::to_string(selector_or_text)?;
         let script = format!(
             r#"
@@ -577,6 +718,9 @@ impl CdpBrowser {
 
     /// Type text into an input field matching CSS selector OR placeholder/aria-label/name/type.
     pub async fn type_text(&self, selector: &str, text: &str, press_enter: bool) -> anyhow::Result<Value> {
+        if !self.should_use_cdp().await {
+            return desktop::browser_uia_type(selector, text, press_enter, true);
+        }
         let sel_json = serde_json::to_string(selector)?;
         let txt_json = serde_json::to_string(text)?;
         let script = format!(
@@ -623,6 +767,9 @@ impl CdpBrowser {
 
     /// Extract structured URL, title, links, buttons, and safe isolated text preview of current tab.
     pub async fn get_page_summary(&self) -> anyhow::Result<BrowserPageSummary> {
+        if !self.should_use_cdp().await {
+            return Ok(self.get_page_summary_via_uia(""));
+        }
         let script = r#"
             const url = location.href;
             const title = document.title || '';
@@ -708,5 +855,36 @@ mod tests {
         let chrome_idx = list.iter().position(|(k, _)| *k == "chrome").unwrap();
         let edge_idx = list.iter().position(|(k, _)| *k == "msedge").unwrap();
         assert!(chrome_idx < edge_idx);
+    }
+
+    #[test]
+    fn real_private_chrome_mode_never_passes_separate_user_data_dir() {
+        let profile = PathBuf::from("/tmp/noda-browser-profile");
+        let real_args = build_chrome_launch_args(false, 9222, &profile, false, "https://www.youtube.com");
+        assert!(
+            !real_args.iter().any(|a| a.starts_with("--user-data-dir")),
+            "Private Chrome mode must NEVER pass --user-data-dir, got: {:?}",
+            real_args
+        );
+        assert!(
+            !real_args.iter().any(|a| a.starts_with("--remote-debugging-port")),
+            "Private Chrome mode must not force isolated debug port"
+        );
+        assert!(real_args.contains(&"https://www.youtube.com".to_string()));
+
+        let iso_args = build_chrome_launch_args(true, 9222, &profile, false, "about:blank");
+        assert!(iso_args.iter().any(|a| a.starts_with("--user-data-dir=")));
+        assert!(iso_args.iter().any(|a| a == "--remote-debugging-port=9222"));
+    }
+
+    #[test]
+    fn new_cdp_browser_defaults_to_real_private_profile_for_desktop_app() {
+        let b = CdpBrowser::new("/tmp/p", 9222, false);
+        assert!(!b.uses_isolated_profile());
+        b.set_use_isolated_profile(true);
+        assert!(b.uses_isolated_profile());
+
+        let headless_test = CdpBrowser::new("/tmp/p", 9223, true);
+        assert!(headless_test.uses_isolated_profile());
     }
 }

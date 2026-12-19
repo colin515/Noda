@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import type { LanHostStatus } from "@noda/shared-types";
 import {
   CheckCircle2,
   ExternalLink,
@@ -10,9 +11,29 @@ import {
   Sparkles,
   Terminal,
   Unplug,
+  Wifi,
 } from "lucide-react";
 import { useNodaStore } from "../stores/nodaStore";
 import { nodaBridge } from "../lib/nodaBridge";
+
+const TELEGRAM_CMD_CHIPS = [
+  "/help",
+  "/stop",
+  "/pause",
+  "/resume",
+  "/info",
+  "/status",
+  "/screenshot",
+  "/liveview on|off",
+  "/host",
+  "/steer",
+  "/model",
+  "/profile",
+  "/memory",
+  "/chrome",
+  "/hud",
+  "/sendfile",
+];
 
 export const ConnectorsView: React.FC = () => {
   const { settings, connectTelegram } = useNodaStore();
@@ -29,6 +50,15 @@ export const ConnectorsView: React.FC = () => {
   const [pollerRunning, setPollerRunning] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [statusError, setStatusError] = useState("");
+  const [lanStatus, setLanStatus] = useState<LanHostStatus>({
+    running: false,
+    port: 18890,
+    urls: [],
+    primary_url: "",
+    viewer_count: 0,
+    user_takeover: false,
+    error: null,
+  });
 
   useEffect(() => {
     void nodaBridge.telegramGetStatus().then((st) => {
@@ -51,6 +81,7 @@ export const ConnectorsView: React.FC = () => {
         setStatusError(st.last_error);
       }
     });
+    void nodaBridge.getLanHostStatus().then((s) => setLanStatus(s));
   }, [connectTelegram]);
 
   const handleManualConnect = async (e: React.FormEvent) => {
@@ -63,8 +94,11 @@ export const ConnectorsView: React.FC = () => {
     }
     setBusy(true);
     try {
-      const st = await nodaBridge.telegramConnectManual(botToken.trim(), ownerUserId.trim() || undefined);
-      setBotToken(""); // Wipe from component memory immediately
+      const st = await nodaBridge.telegramConnectManual(
+        botToken.trim(),
+        ownerUserId.trim() || undefined,
+      );
+      setBotToken("");
       setPollerRunning(st.poller_running);
       connectTelegram({
         connected: st.connected,
@@ -82,7 +116,7 @@ export const ConnectorsView: React.FC = () => {
         );
       } else {
         setStatusMsg(
-          `Connected @${st.bot_username} and locked exclusively to Telegram ID ${st.owner_user_id}!`,
+          `Connected @${st.bot_username} and locked exclusively to Telegram ID ${st.owner_user_id}! Saved permanently in %APPDATA%\\Noda (never wiped by updates).`,
         );
       }
     } catch (err) {
@@ -95,7 +129,7 @@ export const ConnectorsView: React.FC = () => {
   const handleStartAutomated = async () => {
     setBusy(true);
     setStatusError("");
-    setStatusMsg("Opening Google Chrome to Telegram Web (@BotFather)...");
+    setStatusMsg("Opening your real Google Chrome to Telegram Web (@BotFather)...");
     try {
       const res = await nodaBridge.telegramStartAutoConnect(botUsername);
       if (res.suggested_bot_username) setBotUsername(res.suggested_bot_username);
@@ -187,13 +221,25 @@ export const ConnectorsView: React.FC = () => {
     }
   };
 
+  const handleToggleLanHost = async () => {
+    setStatusError("");
+    try {
+      const next = lanStatus.running
+        ? await nodaBridge.stopLanHost()
+        : await nodaBridge.startLanHost(18890);
+      setLanStatus(next);
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   return (
     <div className="flex-1 overflow-y-auto p-6">
       <div className="max-w-4xl mx-auto space-y-6">
         <div>
           <h1 className="text-xl font-semibold">Connectors</h1>
           <p className="text-sm text-[var(--noda-muted)] mt-1">
-            Connect your own local Telegram Bot (zero bundled developer keys) and external MCP servers.
+            Connect your own local Telegram Bot (strictly preserved across all updates in <code>%APPDATA%\Noda</code>) and zero-password WLAN Live-View.
           </p>
         </div>
 
@@ -216,7 +262,7 @@ export const ConnectorsView: React.FC = () => {
                   )}
                 </div>
                 <div className="text-xs text-[var(--noda-muted)]">
-                  Real BotFather Chrome CDP automation + Telegram Bot API polling + strict Owner Lock.
+                  Non-blocking command suite · In-place Live-View (<code>editMessageMedia</code>) · Press <code>Esc</code> on PC to abort remote runs.
                 </div>
               </div>
             </div>
@@ -248,10 +294,10 @@ export const ConnectorsView: React.FC = () => {
             <div className="p-4 rounded-xl bg-[var(--noda-bg)] border border-[var(--noda-border)] space-y-3">
               <div className="flex items-center gap-2 text-xs font-medium text-[#10a37f]">
                 <Sparkles className="w-4 h-4" />
-                Real Automated &quot;Do It For Me&quot; @BotFather Setup
+                Automated &quot;Do It For Me&quot; @BotFather Setup (Uses Your Real Chrome)
               </div>
               <p className="text-xs text-[var(--noda-muted)]">
-                Step 1 opens <strong>Google Chrome</strong> directly to Telegram Web (<code>@BotFather</code>). Sign in via QR/phone if needed. Step 2 automatically sends <code>/newbot</code>, creates your bot, extracts &amp; verifies the real token via Telegram&apos;s API, and locks it to your Owner ID.
+                Step 1 opens <strong>your real private Google Chrome</strong> directly to Telegram Web (<code>@BotFather</code>). Sign in if needed. Step 2 automatically sends <code>/newbot</code>, creates your bot, extracts &amp; verifies the token via Telegram&apos;s API, and registers all slash commands.
               </p>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <input
@@ -366,25 +412,40 @@ export const ConnectorsView: React.FC = () => {
             </div>
           )}
 
-          {/* Security & Live-View Feature Summary */}
+          {/* Command chips */}
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium text-[var(--noda-muted)]">
+              Telegram Slash Commands (with fuzzy &quot;Did you mean?&quot; suggestions):
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {TELEGRAM_CMD_CHIPS.map((c) => (
+                <code
+                  key={c}
+                  className="px-2 py-0.5 rounded-md bg-[var(--noda-bg)] border border-[var(--noda-border)] text-[10px] text-emerald-300"
+                >
+                  {c}
+                </code>
+              ))}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1 text-xs">
             <div className="p-3 rounded-xl bg-[var(--noda-bg)] border border-[var(--noda-border)] space-y-1">
               <div className="font-medium flex items-center gap-1.5">
                 <Lock className="w-3.5 h-3.5 text-[#10a37f]" />
-                Strict Owner Lock
+                Update-Safe Owner Lock
               </div>
               <p className="text-[11px] text-[var(--noda-muted)]">
-                Unbypassable User ID allowlist. Unknown senders are silently dropped; token is stored strictly outside backups.
+                Stored strictly in <code>%APPDATA%\Noda\telegram.secret.json</code> — never overwritten by updates and excluded from backups.
               </p>
             </div>
             <div className="p-3 rounded-xl bg-[var(--noda-bg)] border border-[var(--noda-border)] space-y-1">
               <div className="font-medium flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-[#10a37f]" />
-                Anti-Spam Live-View
+                Live-View + Esc Abort
               </div>
               <p className="text-[11px] text-[var(--noda-muted)]">
-                Updates a single screenshot in-place via <code>editMessageMedia</code> only when pixel diff exceeds{" "}
-                {(settings.telegram.liveViewDiffThreshold * 100).toFixed(1)}%.
+                Updates one screenshot in-place via <code>editMessageMedia</code> whenever the screen changes. Green border + <code>Esc</code> aborts instantly.
               </p>
             </div>
             <div className="p-3 rounded-xl bg-[var(--noda-bg)] border border-[var(--noda-border)] space-y-1">
@@ -393,10 +454,64 @@ export const ConnectorsView: React.FC = () => {
                 50 MB File Transfer
               </div>
               <p className="text-[11px] text-[var(--noda-muted)]">
-                Send scripts, logs, PDFs, configs, or screenshots from PC to Telegram and receive replies back.
+                Send files from your PC to Telegram via <code>/sendfile &lt;path&gt;</code> (Hard Security Guard enforced).
               </p>
             </div>
           </div>
+        </div>
+
+        {/* Zero-Password WLAN Live-View Server (/host) */}
+        <div className="p-5 rounded-2xl border border-[var(--noda-border)] bg-[var(--noda-sidebar)] space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center">
+                <Wifi className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="font-semibold text-sm flex items-center gap-2">
+                  WLAN Live-View &amp; Remote Control (<code>/host</code>)
+                  {lanStatus.running && (
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">
+                      Live · {lanStatus.viewer_count} viewer(s)
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-[var(--noda-muted)]">
+                  Zero-password local Wi-Fi web app for phones &amp; MacBooks with <strong>Take Over Control / Give Back Control</strong>.
+                </div>
+              </div>
+            </div>
+            <button
+              onClick={() => void handleToggleLanHost()}
+              className={`px-4 py-2 rounded-xl text-xs font-medium text-white transition ${
+                lanStatus.running
+                  ? "bg-red-600 hover:bg-red-700"
+                  : "bg-[#10a37f] hover:bg-[#0e8f6f]"
+              }`}
+            >
+              {lanStatus.running ? "Stop LAN Server" : "Start LAN Server"}
+            </button>
+          </div>
+          {lanStatus.running && lanStatus.primary_url && (
+            <div className="p-3 rounded-xl bg-[var(--noda-bg)] border border-emerald-400/35 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span>
+                Open on any phone or MacBook on your Wi-Fi:{" "}
+                <a
+                  href={lanStatus.primary_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-mono text-emerald-300 underline"
+                >
+                  {lanStatus.primary_url}
+                </a>
+              </span>
+              {lanStatus.user_takeover && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-medium">
+                  Remote Takeover Active
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Native OpenClaw MCP Servers */}
