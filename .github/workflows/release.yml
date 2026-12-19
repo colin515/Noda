@@ -91,6 +91,7 @@ jobs:
             **Download [`Noda-Setup.exe`](https://github.com/colin515/Noda/releases/download/${{ inputs.tag || github.ref_name }}/Noda-Setup.exe)** for 1-click Windows installation.
 
             ### What's Inside the 1-Click Installer (`v1.0.0` Stable)
+            - **Unlimited Agent Steps + Windows Settings & Power Support:** Zero hard step limit (`max_steps: 0` / `max_plan_steps: 0`) with automatic sliding context compaction and a smart consecutive-loop breaker — plus direct `ms-settings:` launching, `desktop_scroll`, and Windows Power/Sleep/Screen-Lock reliability.
             - **Real Private Google Chrome Profile by Default:** Opens your actual Google Chrome with all your logins, tabs, and bookmarks (isolated debug profile is strictly optional and OFF by default in Settings).
             - **Zero-Password WLAN Live-View & Remote Control (`/host`):** Run `/host` from Telegram (or Connectors) to spin up a local Wi-Fi live-view server for phones, MacBooks, and desktops — complete with a ChatGPT-style **Take Over Control / Give Back Control** toggle and full mouse/keyboard support.
             - **Full Non-Blocking Telegram Command Suite + Real Anti-Spam Live-View:** `/help`, `/stop`, `/pause`, `/resume`, `/info`, `/status`, `/screenshot`, `/liveview`, `/host`, `/steer`, `/model`, `/profile`, `/memory`, `/chrome`, `/hud`, `/sendfile` — with fuzzy *"Did you mean?"* suggestions, in-place `editMessageMedia` Live-View updates, `Escape`-to-abort + green border glow on PC runs, and strict Owner User ID allowlist.

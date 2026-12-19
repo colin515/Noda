@@ -730,10 +730,10 @@ export const useNodaStore = create<NodaStoreState>((set, get) => ({
           keep_alive: keepAlive,
           memory_context: memoryContext,
           dry_run: Boolean(opts?.dryRun),
-          max_steps: 20,
+          max_steps: 0,
           step_isolation: state.settings.stepIsolatedLongTasks,
           ignore_user_mouse: state.settings.ignoreUserMouseWhileWorking,
-          max_plan_steps: 40,
+          max_plan_steps: 0,
         },
         {
           pauseHotkey: state.settings.pauseHotkey,

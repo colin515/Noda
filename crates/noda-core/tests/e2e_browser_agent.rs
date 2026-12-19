@@ -873,3 +873,131 @@ async fn live_steering_redirects_running_agent_mid_task() {
     assert!(saw_redirect.load(std::sync::atomic::Ordering::SeqCst));
     assert!(res.reply.contains("blue"));
 }
+
+#[tokio::test]
+async fn unlimited_steps_runs_past_30_tool_turns_with_context_compaction() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let chat_idx = Arc::new(AtomicUsize::new(0));
+    let max_msgs_seen = Arc::new(AtomicUsize::new(0));
+    let saw_compacted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let ci = chat_idx.clone();
+    let mms = max_msgs_seen.clone();
+    let sc = saw_compacted.clone();
+
+    let ollama_port = spawn_http_server(move |path, body| {
+        if path == "/api/version" {
+            return ("application/json".into(), json!({ "version": "0.18.0" }).to_string());
+        }
+        if path == "/api/tags" {
+            return (
+                "application/json".into(),
+                json!({ "models": [{ "name": "qwen3.5:9b" }] }).to_string(),
+            );
+        }
+        if path == "/api/ps" {
+            return ("application/json".into(), json!({ "models": [] }).to_string());
+        }
+        if path == "/api/chat" {
+            if let Ok(req_json) = serde_json::from_str::<serde_json::Value>(&body) {
+                if let Some(arr) = req_json.get("messages").and_then(|v| v.as_array()) {
+                    mms.fetch_max(arr.len(), Ordering::SeqCst);
+                }
+            }
+            if body.contains("[AUTO-COMPACTED PROGRESS LEDGER") {
+                sc.store(true, Ordering::SeqCst);
+            }
+            let step = ci.fetch_add(1, Ordering::SeqCst);
+            let resp = if step == 0 {
+                json!({
+                    "model": "qwen3.5:9b",
+                    "done": true,
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": "desktop_launch_app",
+                                "arguments": { "app_name": "Settings" }
+                            }
+                        }]
+                    }
+                })
+            } else if step < 32 {
+                let (name, args) = if step % 2 == 0 {
+                    ("desktop_scroll", json!({ "delta_y": -((step as i32) * 10) }))
+                } else {
+                    ("desktop_list_windows", json!({ "turn": step }))
+                };
+                json!({
+                    "model": "qwen3.5:9b",
+                    "done": true,
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "function": {
+                                "name": name,
+                                "arguments": args
+                            }
+                        }]
+                    }
+                })
+            } else {
+                json!({
+                    "model": "qwen3.5:9b",
+                    "done": true,
+                    "message": {
+                        "role": "assistant",
+                        "content": "All 32 steps completed cleanly!"
+                    }
+                })
+            };
+            return ("application/json".into(), resp.to_string());
+        }
+        ("text/plain".into(), "404".into())
+    })
+    .await;
+
+    let tmp = tempdir().unwrap();
+    let ctx = AgentRuntimeContext {
+        user_data_dir: tmp.path().join("appdata"),
+        browser: CdpBrowser::new(tmp.path().join("p"), 19777, true),
+        guard: SecurityGuard::new(),
+        vault: Arc::new(EphemeralVault::new()),
+        control: RunControl::default(),
+    };
+
+    let res = execute_agent_turn_with_events(
+        &ctx,
+        AgentRunRequest {
+            chat_id: "unlimited-test".into(),
+            prompt: "Open Settings and inspect all power options".into(),
+            history: vec![],
+            model: "qwen3.5:9b".into(),
+            ollama_base_url: format!("http://127.0.0.1:{ollama_port}"),
+            keep_alive: "5m".into(),
+            memory_context: String::new(),
+            dry_run: false,
+            max_steps: 0,
+            step_isolation: false,
+            ignore_user_mouse: true,
+            max_plan_steps: 0,
+        },
+        |_| {},
+    )
+    .await;
+
+    assert!(res.ok);
+    assert_eq!(res.traces.len(), 32);
+    assert!(res.reply.contains("All 32 steps completed cleanly!"));
+    assert!(
+        saw_compacted.load(Ordering::SeqCst),
+        "Expected automatic sliding context compaction to trigger on long run"
+    );
+    assert!(
+        max_msgs_seen.load(Ordering::SeqCst) <= 28,
+        "Expected bounded context window, got max_msgs_seen={}",
+        max_msgs_seen.load(Ordering::SeqCst)
+    );
+}

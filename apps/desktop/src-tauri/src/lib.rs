@@ -1483,10 +1483,10 @@ fn spawn_telegram_poller(
                                             keep_alive: "5m".into(),
                                             memory_context: mem_ctx,
                                             dry_run: false,
-                                            max_steps: 20,
+                                            max_steps: 0,
                                             step_isolation: true,
                                             ignore_user_mouse: true,
-                                            max_plan_steps: 40,
+                                            max_plan_steps: 0,
                                         },
                                         "Escape".into(),
                                         rt_run

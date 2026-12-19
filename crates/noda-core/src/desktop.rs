@@ -117,10 +117,112 @@ pub fn escape_sendkeys_text(text: &str) -> String {
     out
 }
 
-/// Discover and launch any installed Windows app by friendly name (e.g., "Roblox Studio", "Discord", "Blender").
+/// Resolve built-in Windows Settings URIs (`ms-settings:...`) and core system apps so
+/// `desktop_launch_app("Settings")`, `"ms-settings:powersleep"`, `"Lock screen"`, etc. open instantaneously.
+pub fn resolve_builtin_windows_uri(app_name: &str) -> Option<(String, &'static str)> {
+    let trimmed = app_name.trim();
+    if trimmed.to_lowercase().starts_with("ms-settings:") {
+        return Some((trimmed.to_string(), "settings"));
+    }
+    let norm: String = trimmed
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match norm.as_str() {
+        "settings" | "windowssettings" | "systemsettings" | "einstellungen" => {
+            Some(("ms-settings:".to_string(), "settings"))
+        }
+        "bluetooth" => Some(("ms-settings:bluetooth".to_string(), "settings")),
+        "wifi" | "wlan" | "networksettings" => {
+            Some(("ms-settings:network-wifi".to_string(), "settings"))
+        }
+        "soundsettings" | "audiosettings" => Some(("ms-settings:sound".to_string(), "settings")),
+        "windowsupdate" => Some(("ms-settings:windowsupdate".to_string(), "settings")),
+        "privacysettings" => Some(("ms-settings:privacy".to_string(), "settings")),
+        "controlpanel" | "systemsteuerung" => Some(("control.exe".to_string(), "control")),
+        "taskmanager" => Some(("taskmgr.exe".to_string(), "task")),
+        "notepad" => Some(("notepad.exe".to_string(), "notepad")),
+        "calculator" | "rechner" => Some(("calc.exe".to_string(), "calc")),
+        "explorer" | "fileexplorer" => Some(("explorer.exe".to_string(), "explorer")),
+        _ if norm.contains("powersleep")
+            || (norm.contains("power") && norm.contains("sleep"))
+            || (norm.contains("screen") && norm.contains("sleep"))
+            || norm.contains("energiespar")
+            || norm.contains("netzbetrieb") =>
+        {
+            Some(("ms-settings:powersleep".to_string(), "settings"))
+        }
+        _ if norm.contains("lockscreen")
+            || norm.contains("screenlock")
+            || norm.contains("sperrbildschirm") =>
+        {
+            Some(("ms-settings:lockscreen".to_string(), "settings"))
+        }
+        _ if norm.contains("signinoption") || norm.contains("anmeldeoption") => {
+            Some(("ms-settings:signinoptions".to_string(), "settings"))
+        }
+        _ if norm.contains("displaysetting") || norm.contains("anzeigeeinstellung") => {
+            Some(("ms-settings:display".to_string(), "settings"))
+        }
+        _ => None,
+    }
+}
+
+/// Discover and launch any installed Windows app by friendly name (e.g., "Roblox Studio", "Discord", "Blender", "Settings", "ms-settings:powersleep").
 /// If the app is already running, restores & focuses its existing window instead of spawning duplicates.
 #[cfg(target_os = "windows")]
 pub fn launch_app(app_name: &str) -> anyhow::Result<Value> {
+    if let Some((uri, focus_hint)) = resolve_builtin_windows_uri(app_name) {
+        let uri_json = serde_json::to_string(&uri)?;
+        let hint_json = serde_json::to_string(focus_hint)?;
+        let script = format!(
+            r#"
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class NodaWin32UriFocus {{
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+}}
+"@
+$uri = {uri_json}
+$hint = {hint_json}
+Start-Process -FilePath $uri
+$focused = $null
+for ($i = 0; $i -lt 8; $i++) {{
+    Start-Sleep -Milliseconds 500
+    $procs = Get-Process | Where-Object {{ $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle }}
+    foreach ($p in $procs) {{
+        $pn = ($p.ProcessName -replace '[^a-zA-Z0-9]', '').ToLower()
+        $tn = ($p.MainWindowTitle -replace '[^a-zA-Z0-9]', '').ToLower()
+        if ($pn.Contains($hint) -or $tn.Contains($hint) -or $tn.Contains('settings') -or $tn.Contains('einstellungen') -or $pn.Contains('systemsettings')) {{
+            if ([NodaWin32UriFocus]::IsIconic($p.MainWindowHandle)) {{
+                [NodaWin32UriFocus]::ShowWindowAsync($p.MainWindowHandle, 9) | Out-Null
+            }} else {{
+                [NodaWin32UriFocus]::ShowWindowAsync($p.MainWindowHandle, 5) | Out-Null
+            }}
+            [NodaWin32UriFocus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+            $focused = $p
+            break
+        }}
+    }}
+    if ($focused) {{ break }}
+}}
+[PSCustomObject]@{{
+    launched = $true
+    uri = $uri
+    window_title = if ($focused) {{ $focused.MainWindowTitle }} else {{ "" }}
+    process_name = if ($focused) {{ $focused.ProcessName }} else {{ "" }}
+}} | ConvertTo-Json -Compress
+"#
+        );
+        let out = run_powershell(&script)?;
+        return Ok(serde_json::from_str(&out)
+            .unwrap_or_else(|_| json!({ "launched": true, "uri": uri, "raw": out })));
+    }
+
     let q_json = serde_json::to_string(app_name.trim())?;
     let script = format!(
         r#"
@@ -293,6 +395,15 @@ for ($i = 0; $i -lt 12; $i++) {{
 
 #[cfg(not(target_os = "windows"))]
 pub fn launch_app(app_name: &str) -> anyhow::Result<Value> {
+    if let Some((uri, _)) = resolve_builtin_windows_uri(app_name) {
+        return Ok(json!({
+            "launched": true,
+            "simulated_non_windows": true,
+            "app_name": app_name,
+            "uri": uri,
+            "window_title": format!("{} (Simulated)", app_name)
+        }));
+    }
     Ok(json!({
         "launched": true,
         "simulated_non_windows": true,
@@ -1065,5 +1176,38 @@ mod tests {
         assert_eq!(res["x"], 420);
         assert_eq!(res["y"], 310);
         assert_eq!(res["restored_user_cursor"], true);
+    }
+
+    #[test]
+    fn resolves_builtin_windows_settings_and_system_uris() {
+        assert_eq!(
+            resolve_builtin_windows_uri("Settings").map(|x| x.0),
+            Some("ms-settings:".to_string())
+        );
+        assert_eq!(
+            resolve_builtin_windows_uri("Einstellungen").map(|x| x.0),
+            Some("ms-settings:".to_string())
+        );
+        assert_eq!(
+            resolve_builtin_windows_uri("Power & sleep").map(|x| x.0),
+            Some("ms-settings:powersleep".to_string())
+        );
+        assert_eq!(
+            resolve_builtin_windows_uri("Screen and sleep").map(|x| x.0),
+            Some("ms-settings:powersleep".to_string())
+        );
+        assert_eq!(
+            resolve_builtin_windows_uri("Lock screen").map(|x| x.0),
+            Some("ms-settings:lockscreen".to_string())
+        );
+        assert_eq!(
+            resolve_builtin_windows_uri("ms-settings:signinoptions").map(|x| x.0),
+            Some("ms-settings:signinoptions".to_string())
+        );
+        assert_eq!(
+            resolve_builtin_windows_uri("Control Panel").map(|x| x.0),
+            Some("control.exe".to_string())
+        );
+        assert!(resolve_builtin_windows_uri("Roblox Studio").is_none());
     }
 }
